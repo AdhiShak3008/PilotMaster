@@ -1,174 +1,42 @@
-import uuid
-import time
-import faiss
-import numpy as np
-import pickle
-import os
-import re
-
-from pilotcore.config import VECTOR_STORE_DIR
-from pilotcore.retrieval.bm25 import (
-    build_bm25,
-    load_bm25,
-    save_bm25,
+from pilotcore.retrieval.backends import get_vector_backend
+from pilotcore.retrieval.backends.faiss_backend import (
+    DEFAULT_DIMENSION,
+    get_bm25_path,
+    get_docs_path,
+    get_index_path,
+    get_user_vector_dir,
+    load_user_bm25,
+    load_user_documents,
+    load_user_index,
+    save_index,
 )
-from pilotcore.retrieval.embeddings import get_embedding, get_embeddings_batch
-from pilotcore.schemas.chunk import Chunk
-from pilotcore.schemas.retrieval import RetrievedChunk, RetrievalResult
-from pilotcore.tracing.telemetry import emit_event
-
-DEFAULT_DIMENSION = 768
+from pilotcore.retrieval.embeddings import get_embeddings_batch
 
 
-def _get_model_slug(model_name: str | None) -> str:
-    if not model_name:
-        return "default"
-    clean = re.sub(r"[^a-zA-Z0-9_-]", "_", model_name.split("/")[-1].lower())
-    return clean
-
-
-def get_user_vector_dir(user_id: int):
-    user_dir = os.path.join(VECTOR_STORE_DIR, f"user_{user_id}")
-    os.makedirs(user_dir, exist_ok=True)
-    return user_dir
-
-
-def get_index_path(user_id: int, model_name: str | None = None):
-    slug = _get_model_slug(model_name)
-    if slug == "default" or slug == "all_mpnet_base_v2":
-        return os.path.join(get_user_vector_dir(user_id), "faiss.index")
-    return os.path.join(get_user_vector_dir(user_id), f"faiss_{slug}.index")
-
-
-def get_docs_path(user_id: int):
-    return os.path.join(get_user_vector_dir(user_id), "documents.pkl")
-
-
-def get_bm25_path(user_id: int):
-    return os.path.join(
-        get_user_vector_dir(user_id),
-        "bm25.pkl",
-    )
-
-
-def load_user_index(user_id: int, dimension: int = DEFAULT_DIMENSION, model_name: str | None = None):
-    index_path = get_index_path(user_id, model_name)
-    if os.path.exists(index_path):
-        try:
-            index = faiss.read_index(index_path)
-            if index.d == dimension:
-                return index
-        except Exception:
-            pass
-    return faiss.IndexFlatIP(dimension)
-
-
-def load_user_documents(user_id: int):
-    docs_path = get_docs_path(user_id)
-    if os.path.exists(docs_path):
-        try:
-            with open(docs_path, "rb") as f:
-                docs = pickle.load(f)
-                if docs:
-                    return docs
-        except Exception:
-            pass
-
-    # Self-Healing Restoration: If container restarted and disk was wiped, restore chunks from database!
-    if user_id:
-        try:
-            import json
-            from DocPilot.backend.app.db.database import SessionLocal
-            from DocPilot.backend.app.models.document import Document
-            db = SessionLocal()
-            user_docs = db.query(Document).filter(Document.owner_id == user_id).all()
-            restored_chunks = []
-            for doc in user_docs:
-                chunks_raw = getattr(doc, "chunks_json", None)
-                if chunks_raw:
-                    try:
-                        parsed = json.loads(chunks_raw)
-                        if isinstance(parsed, list):
-                            restored_chunks.extend(parsed)
-                    except Exception:
-                        pass
-            db.close()
-
-            if restored_chunks:
-                try:
-                    with open(docs_path, "wb") as f:
-                        pickle.dump(restored_chunks, f)
-                    print(f"[Self-Healing] Restored {len(restored_chunks)} document chunks from database for user {user_id}")
-                except Exception:
-                    pass
-                return restored_chunks
-        except Exception as e:
-            print(f"[Self-Healing] Database restoration error: {e}")
-
-    return []
-
-
-def load_user_bm25(user_id: int):
-    bm25 = load_bm25(get_bm25_path(user_id))
-    if bm25 is None:
-        docs = load_user_documents(user_id)
-        if docs:
-            try:
-                bm25 = build_bm25(docs)
-                if bm25 is not None:
-                    save_bm25(bm25, get_bm25_path(user_id))
-            except Exception as e:
-                print(f"Auto-build BM25 error: {e}")
-    return bm25
-
-
-def save_index(user_id, index, documents, model_name: str | None = None):
-    faiss.write_index(index, get_index_path(user_id, model_name))
-    with open(get_docs_path(user_id), "wb") as f:
-        pickle.dump(documents, f)
-
-    try:
-        bm25 = build_bm25(documents)
-        if bm25 is not None:
-            save_bm25(bm25, get_bm25_path(user_id))
-    except Exception as e:
-        print(f"BM25 save failed: {e}")
-
-
-def add_chunks_batch(user_id, chunks: list[dict], embedding_model: str | None = None):
-    """
-    Fast batch insertion of document chunks into FAISS and BM25.
-    """
+def add_chunks_batch(
+    user_id,
+    chunks: list[dict],
+    embedding_model: str | None = None,
+    backend=None,
+):
+    """Fast batch insertion of document chunks into the configured vector backend."""
     if not chunks:
-        return
+        return 0
 
     texts = [chunk["text"] for chunk in chunks]
     embeddings = get_embeddings_batch(texts, embedding_model)
     if not embeddings:
-        return
+        return 0
 
-    dimension = len(embeddings[0])
-    index = load_user_index(user_id, dimension=dimension, model_name=embedding_model)
-    documents = load_user_documents(user_id)
-
-    vectors = np.array(embeddings, dtype="float32")
-    faiss.normalize_L2(vectors)
-    index.add(vectors)
-
-    for chunk in chunks:
-        documents.append(
-            {
-                "document_id": chunk["document_id"],
-                "text": chunk["text"],
-                "source": chunk.get("source") or chunk.get("source_file"),
-                "page": chunk.get("page"),
-                "chunk_id": chunk.get("chunk_id"),
-                "metadata": chunk.get("metadata") or {},
-            }
-        )
-
-    save_index(user_id, index, documents, model_name=embedding_model)
-    print(f"Batch saved {len(chunks)} chunks for user {user_id}. Total FAISS: {index.ntotal}")
+    active_backend = backend or get_vector_backend()
+    count = active_backend.upsert_chunks(
+        user_id=user_id,
+        chunks=chunks,
+        embeddings=embeddings,
+        embedding_model=embedding_model,
+    )
+    print(f"Batch saved {count} chunks for user {user_id}.")
+    return count
 
 
 def add_vector(
@@ -181,26 +49,23 @@ def add_vector(
     document_id,
     metadata=None,
     embedding_model=None,
+    backend=None,
 ):
-    dimension = len(embedding) if hasattr(embedding, "__len__") else DEFAULT_DIMENSION
-    index = load_user_index(user_id, dimension=dimension, model_name=embedding_model)
-    documents = load_user_documents(user_id)
-
-    vector = np.array([embedding], dtype="float32")
-    faiss.normalize_L2(vector)
-    index.add(vector)
-
-    documents.append(
-        {
-            "document_id": document_id,
-            "text": text,
-            "source": source,
-            "page": page,
-            "chunk_id": chunk_id,
-            "metadata": metadata or {},
-        }
+    active_backend = backend or get_vector_backend()
+    chunk = {
+        "document_id": document_id,
+        "text": text,
+        "source": source,
+        "page": page,
+        "chunk_id": chunk_id,
+        "metadata": metadata or {},
+    }
+    return active_backend.upsert_chunks(
+        user_id=user_id,
+        chunks=[chunk],
+        embeddings=[list(embedding)],
+        embedding_model=embedding_model,
     )
-    save_index(user_id, index, documents, model_name=embedding_model)
 
 
 def search_vectors(
@@ -209,163 +74,60 @@ def search_vectors(
     trace_id: str | None = None,
     source=None,
     document_ids=None,
+    acl_groups=None,
     top_k=10,
     embedding_model=None,
+    collection_name=None,
+    search_params=None,
+    backend=None,
 ):
-    trace_id = trace_id or "default_trace"
-    start_time = time.perf_counter()
-    dimension = len(query_embedding) if hasattr(query_embedding, "__len__") else DEFAULT_DIMENSION
-    index = load_user_index(user_id, dimension=dimension, model_name=embedding_model)
-    documents = load_user_documents(user_id)
-
-    # If documents exist but index is missing or out of sync for this specific embedding model, build it on-the-fly!
-    if len(documents) > 0 and (index.ntotal == 0 or index.ntotal < len(documents)):
-        try:
-            texts = [doc.get("text", "") for doc in documents if doc.get("text")]
-            if texts:
-                embeddings = get_embeddings_batch(texts, embedding_model)
-                if embeddings:
-                    idx_dim = len(embeddings[0])
-                    index = faiss.IndexFlatIP(idx_dim)
-                    vectors = np.array(embeddings, dtype="float32")
-                    faiss.normalize_L2(vectors)
-                    index.add(vectors)
-                    faiss.write_index(index, get_index_path(user_id, embedding_model))
-                    print(f"[On-Demand Index] Built FAISS index with {index.ntotal} vectors for model {embedding_model}")
-        except Exception as e:
-            print(f"[On-Demand Index] Error building index: {e}")
-
-    if index.ntotal == 0 or len(documents) == 0:
-        return RetrievalResult(
-            trace_id=trace_id,
-            query="embedding_query",
-            retrieved_chunks=[],
-            latency_ms=0,
-            retriever_version="vector_v1",
-        )
-
-
-    vector = np.array([query_embedding], dtype="float32")
-    faiss.normalize_L2(vector)
-
-    search_k = min(index.ntotal, 100)
-    similarities, indices = index.search(vector, search_k)
-
-    retrieved_chunks = []
-    doc_id_set = set(document_ids) if document_ids else None
-    if doc_id_set:
-        # Normalize to both string and int matching
-        doc_id_set = {str(d) for d in doc_id_set}
-
-    for rank, (similarity, idx) in enumerate(
-        zip(similarities[0], indices[0]),
-        start=1,
-    ):
-        if idx < 0 or idx >= len(documents):
-            continue
-
-        doc = documents[idx]
-        doc_id = str(doc.get("document_id", ""))
-
-        if doc_id_set and doc_id not in doc_id_set:
-            continue
-
-        if (
-            source
-            and not doc_id_set
-            and not source.endswith("documents")
-            and source != "All Documents"
-            and source != doc.get("source")
-        ):
-            continue
-
-        retrieved_chunks.append(
-            RetrievedChunk(
-                chunk=Chunk(
-                    chunk_id=str(
-                        doc.get(
-                            "chunk_id",
-                            f"{doc_id}_{idx}",
-                        )
-                    ),
-                    document_id=doc_id,
-                    user_id=str(user_id),
-                    text=doc.get("text", ""),
-                    source=doc.get("source"),
-                    page_number=doc.get("page"),
-                    metadata=doc.get("metadata", {}),
-                ),
-                score=float(similarity),
-                dense_score=float(similarity),
-                dense_rank=rank,
-                retrieval_sources=["dense"],
-            )
-        )
-
-        if len(retrieved_chunks) >= top_k:
-            break
-
-    latency_ms = (time.perf_counter() - start_time) * 1000
-
-    emit_event(
-        "vector_retrieval.completed",
-        {
-            "trace_id": trace_id,
-            "latency_ms": latency_ms,
-            "retrieved_chunks": len(retrieved_chunks),
-            "user_id": user_id,
-        },
-    )
-
-    return RetrievalResult(
+    active_backend = backend or get_vector_backend()
+    return active_backend.search(
+        user_id=user_id,
+        query_embedding=query_embedding,
         trace_id=trace_id,
-        query="embedding_query",
-        retrieved_chunks=retrieved_chunks,
-        latency_ms=latency_ms,
-        retriever_version="vector_v1",
+        source=source,
+        document_ids=document_ids,
+        acl_groups=acl_groups,
+        top_k=top_k,
+        embedding_model=embedding_model,
+        collection_name=collection_name,
+        search_params=search_params,
     )
 
 
-def reset_vector_store(user_id: int):
-    user_dir = get_user_vector_dir(user_id)
-    if os.path.exists(user_dir):
-        for f in os.listdir(user_dir):
-            try:
-                os.remove(os.path.join(user_dir, f))
-            except Exception:
-                pass
-    print(f"Vector store reset for user {user_id}")
+def reset_vector_store(user_id: int, backend=None):
+    active_backend = backend or get_vector_backend()
+    active_backend.reset(user_id=user_id)
 
 
 def rebuild_index_without_document(
     user_id: int,
     document_id: int,
     embedding_model: str | None = None,
+    backend=None,
 ):
-    documents = load_user_documents(user_id)
-    filtered_documents = [
-        doc for doc in documents if str(doc.get("document_id")) != str(document_id)
-    ]
-
-    if not filtered_documents:
-        reset_vector_store(user_id)
-        return
-
-    texts = [doc["text"] for doc in filtered_documents]
-    embeddings = get_embeddings_batch(texts, embedding_model)
-    dimension = len(embeddings[0]) if embeddings else DEFAULT_DIMENSION
-
-    new_index = faiss.IndexFlatIP(dimension)
-    if embeddings:
-        vectors = np.array(embeddings, dtype="float32")
-        faiss.normalize_L2(vectors)
-        new_index.add(vectors)
-
-    save_index(
-        user_id,
-        new_index,
-        filtered_documents,
-        model_name=embedding_model,
+    active_backend = backend or get_vector_backend()
+    active_backend.delete_by_document(
+        user_id=user_id,
+        document_id=document_id,
+        embedding_model=embedding_model,
     )
-    print(f"Rebuilt vector index for user {user_id} without document {document_id}")
 
+
+__all__ = [
+    "DEFAULT_DIMENSION",
+    "get_user_vector_dir",
+    "get_index_path",
+    "get_docs_path",
+    "get_bm25_path",
+    "load_user_index",
+    "load_user_documents",
+    "load_user_bm25",
+    "save_index",
+    "add_chunks_batch",
+    "add_vector",
+    "search_vectors",
+    "reset_vector_store",
+    "rebuild_index_without_document",
+]

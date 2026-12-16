@@ -46,6 +46,17 @@ DOCPILOT_URL = os.getenv("DOCPILOT_URL", BASE_PROD_URL)
 # =========================
 
 VECTOR_STORE_DIR = os.getenv("VECTOR_STORE_DIR", "vector_store")
+VECTOR_BACKEND = os.getenv("VECTOR_BACKEND", "faiss").strip().lower()
+
+# Qdrant Configuration
+QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
+QDRANT_GRPC_PORT = int(os.getenv("QDRANT_GRPC_PORT", "6334"))
+QDRANT_PREFER_GRPC = os.getenv("QDRANT_PREFER_GRPC", "true").lower() in ("1", "true", "yes")
+QDRANT_API_KEY = os.getenv("QDRANT_API_KEY") or None
+QDRANT_COLLECTION_PREFIX = os.getenv("QDRANT_COLLECTION_PREFIX", "pilotmaster")
+QDRANT_SHARD_NUMBER = int(os.getenv("QDRANT_SHARD_NUMBER", "4"))
+QDRANT_MEMMAP_THRESHOLD_KB = int(os.getenv("QDRANT_MEMMAP_THRESHOLD_KB", "20000"))
+QDRANT_QUANTIZATION = os.getenv("QDRANT_QUANTIZATION", "none").strip().lower()
 
 # =========================
 # Execution Version Identity
