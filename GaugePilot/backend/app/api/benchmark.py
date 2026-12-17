@@ -12,6 +12,7 @@ from GaugePilot.backend.app.core.dependencies import (
 
 from GaugePilot.backend.app.schemas.benchmark import (
     BenchmarkRequest,
+    QuantizationBenchmarkRequest,
 )
 
 
@@ -294,4 +295,27 @@ def delete_benchmark_run(
 
     return {
         "message": "Benchmark deleted",
+    }
+
+
+@router.post("/run-quantization")
+def run_quantization_benchmark_endpoint(
+    request: QuantizationBenchmarkRequest,
+    current_user=Depends(get_current_user),
+):
+    from pilotcore.benchmarking.quantization_benchmark import run_quantization_benchmark
+
+    results = run_quantization_benchmark(
+        preset_name=request.preset,
+        max_vectors=request.max_vectors,
+        dimension=request.dimension,
+        shard_number=request.shard_number,
+        batch_size=request.batch_size,
+        sample_queries_count=request.sample_queries_count,
+        drop_after_eval=request.drop_after_eval,
+    )
+    return {
+        "preset": request.preset,
+        "max_vectors": request.max_vectors,
+        "results": [asdict(r) for r in results],
     }

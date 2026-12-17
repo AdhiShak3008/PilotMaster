@@ -15,6 +15,7 @@ from TracePilot.backend.app.pipelines.pipeline_runner import PipelineRunner
 from TracePilot.backend.app.tracing.trace_manager import (
     get_traces,
     get_trace_by_id,
+    get_latency_analytics,
     save_trace,
     delete_all_traces,
 )
@@ -267,6 +268,14 @@ def ask_question(request: QueryRequest):
 def get_failures():
 
     return detect_failures()
+
+
+@app.get("/analytics/latency")
+def get_latency_stats(
+    mode: str | None = None,
+    source: str | None = None,
+):
+    return get_latency_analytics(mode=mode, source=source)
 
 
 @app.get("/traces")

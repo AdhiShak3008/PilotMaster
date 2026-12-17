@@ -11,3 +11,13 @@ class BenchmarkRequest(BaseModel):
     chunker: str | None = None
     embedding_model: str | None = None
 
+
+class QuantizationBenchmarkRequest(BaseModel):
+    preset: str = "cohere-wikipedia"
+    max_vectors: int = 100_000
+    dimension: int = 768
+    shard_number: int = 4
+    batch_size: int = 512
+    sample_queries_count: int = 100
+    drop_after_eval: bool = True
+

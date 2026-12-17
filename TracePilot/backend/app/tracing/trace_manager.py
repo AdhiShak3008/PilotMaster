@@ -248,3 +248,66 @@ def get_trace(trace_id: str) -> dict | None:
         "mode": row["mode"] or "production",
         "pipeline_config": json.loads(row["pipeline_config"] or "{}"),
     }
+
+
+def compute_latency_percentiles(latencies: list[float]) -> dict:
+    """Compute min, P50, P95, P99, max, and mean (in ms) from a list of latencies."""
+    clean = sorted(float(x) for x in latencies if x is not None)
+    n = len(clean)
+    if n == 0:
+        return {
+            "count": 0,
+            "min_ms": 0.0,
+            "p50_ms": 0.0,
+            "p95_ms": 0.0,
+            "p99_ms": 0.0,
+            "max_ms": 0.0,
+            "mean_ms": 0.0,
+        }
+
+    def _pct(p: float) -> float:
+        if n == 1:
+            return clean[0]
+        k = (n - 1) * (p / 100.0)
+        f = int(k)
+        c = min(f + 1, n - 1)
+        return clean[f] + (clean[c] - clean[f]) * (k - f)
+
+    return {
+        "count": n,
+        "min_ms": round(clean[0], 3),
+        "p50_ms": round(_pct(50.0), 3),
+        "p95_ms": round(_pct(95.0), 3),
+        "p99_ms": round(_pct(99.0), 3),
+        "max_ms": round(clean[-1], 3),
+        "mean_ms": round(sum(clean) / n, 3),
+    }
+
+
+def get_latency_analytics(
+    mode: str | None = None,
+    source: str | None = None,
+) -> dict:
+    """Query trace latencies from PostgreSQL and return P50/P95/P99 tail-latency stats."""
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    clauses = ["latency IS NOT NULL"]
+    params: list = []
+    if mode and mode != "all":
+        clauses.append("mode = %s")
+        params.append(mode)
+    if source:
+        clauses.append("source = %s")
+        params.append(source)
+
+    where_sql = " AND ".join(clauses)
+    cursor.execute(f"SELECT latency FROM traces WHERE {where_sql}", tuple(params))
+    rows = cursor.fetchall()
+    conn.close()
+
+    latencies = [float(r["latency"]) for r in rows if r["latency"] is not None]
+    stats = compute_latency_percentiles(latencies)
+    stats["mode"] = mode or "all"
+    stats["source"] = source
+    return stats

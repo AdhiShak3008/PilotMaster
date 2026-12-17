@@ -14,3 +14,13 @@ class BenchmarkResult:
 
     grounded_rate: float = 0.0
     abstain_rate: float = 0.0
+
+    # Scale & Quantization IR Metrics (Phase 2)
+    recall_at_10: float = 0.0
+    ndcg_at_10: float = 0.0
+    ram_mb: float = 0.0
+    disk_mb: float = 0.0
+    quantization: str = "none"
+    oversampling: float = 1.0
+    rescore: bool = False
+    cross_encoder_rerank: bool = False
