@@ -9,6 +9,7 @@ from fastapi import (
 
 from sqlalchemy.orm import Session
 
+from concurrent.futures import ThreadPoolExecutor
 import shutil
 import os
 import uuid
@@ -38,6 +39,7 @@ from DocPilot.backend.app.schemas.document import (
 )
 
 router = APIRouter()
+_INGEST_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="docpilot-ingest")
 
 
 def _ingest_document_background(
@@ -140,6 +142,62 @@ async def upload_document(
 
     uploaded_documents = []
     failed_documents = []
+
+    if async_ingest:
+        pending_items = []
+        for file in files:
+            file_ext = os.path.splitext(file.filename)[1].lower()
+            if file_ext not in allowed_extensions:
+                failed_documents.append(
+                    {"filename": file.filename, "detail": "Unsupported file type."}
+                )
+                continue
+
+            unique_filename = f"{uuid.uuid4()}_{file.filename}"
+            file_path = os.path.join(upload_dir, unique_filename)
+            with open(file_path, "wb") as buffer:
+                shutil.copyfileobj(file.file, buffer)
+
+            doc = Document(
+                owner_id=current_user.id,
+                session_id=session_id,
+                filename=file.filename,
+                filepath=file_path,
+                file_size=os.path.getsize(file_path),
+            )
+            pending_items.append((doc, file_path, file.content_type))
+
+        if pending_items:
+            db.add_all([item[0] for item in pending_items])
+            db.flush()
+            db.commit()
+
+            for doc, file_path, content_type in pending_items:
+                _INGEST_EXECUTOR.submit(
+                    _ingest_document_background,
+                    file_path,
+                    current_user.id,
+                    doc.id,
+                    content_type,
+                    chunker,
+                    embedding_model,
+                )
+                uploaded_documents.append(
+                    {
+                        "document_id": doc.id,
+                        "filename": doc.filename,
+                        "status": "processing",
+                    }
+                )
+
+        return {
+            "message": (
+                f"{len(uploaded_documents)} document(s) queued, "
+                f"{len(failed_documents)} failed."
+            ),
+            "uploaded": uploaded_documents,
+            "failed": failed_documents,
+        }
 
     for file in files:
 
