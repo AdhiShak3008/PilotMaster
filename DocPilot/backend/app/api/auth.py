@@ -103,6 +103,34 @@ def login(
     }
 
 
+@router.post("/demo")
+def demo_login(db: Session = Depends(get_db)):
+    """Single-round-trip demo sandbox login (finds or provisions demo user)."""
+    demo_email = "demo@pilotmaster.ai"
+    db_user = db.query(User).filter(User.email == demo_email).first()
+    if not db_user:
+        db_user = User(
+            username="demo_pilot",
+            email=demo_email,
+            hashed_password=hash_password("demo12345"),
+        )
+        db.add(db_user)
+        db.commit()
+        db.refresh(db_user)
+
+    access_token = create_access_token(data={"sub": db_user.email})
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "user": {
+            "id": db_user.id,
+            "username": db_user.username,
+            "email": db_user.email,
+            "plan": db_user.plan,
+        },
+    }
+
+
 @router.get("/me")
 def get_me(current_user=Depends(get_current_user)):
 

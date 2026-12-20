@@ -32,3 +32,8 @@ def root():
             "tracepilot": "/tracepilot",
         },
     }
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}

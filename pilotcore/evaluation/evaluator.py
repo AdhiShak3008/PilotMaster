@@ -82,8 +82,9 @@ BROAD_QUERY_VERBS = {
     "overview",
 }
 
-# Shared embedding model used by retrieval and evaluation
-SEMANTIC_MODEL = get_embedding_model()
+def _get_semantic_model():
+    """Lazily load the shared embedding model on first evaluation call."""
+    return get_embedding_model()
 
 
 def _chunk_texts(chunks: list) -> list[str]:
@@ -509,13 +510,15 @@ def evaluate_semantic_query_coverage(
 
     context = "\n".join(_chunk_texts(chunks))
 
-    query_emb = SEMANTIC_MODEL.encode(
+    model = _get_semantic_model()
+
+    query_emb = model.encode(
         [query],
         convert_to_numpy=True,
         normalize_embeddings=True,
     )
 
-    context_emb = SEMANTIC_MODEL.encode(
+    context_emb = model.encode(
         [context],
         convert_to_numpy=True,
         normalize_embeddings=True,
@@ -541,13 +544,15 @@ def evaluate_semantic_grounding(
 
     context = "\n".join(_chunk_texts(chunks))
 
-    response_emb = SEMANTIC_MODEL.encode(
+    model = _get_semantic_model()
+
+    response_emb = model.encode(
         [response],
         convert_to_numpy=True,
         normalize_embeddings=True,
     )
 
-    context_emb = SEMANTIC_MODEL.encode(
+    context_emb = model.encode(
         [context],
         convert_to_numpy=True,
         normalize_embeddings=True,

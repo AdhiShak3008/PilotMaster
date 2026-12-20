@@ -116,7 +116,15 @@ export default function App() {
         navigate("/login");
     };
 
-    const onLogin = async (customMessage = "Entering PilotMaster Workspace...", customSubtext = "Observable AI Execution Ecosystem") => {
+    const onLogin = async (customMessage = "Entering PilotMaster Workspace...", customSubtext = "Observable AI Execution Ecosystem", prefetchedUser = null) => {
+        if (prefetchedUser?.email) {
+            setUsername(prefetchedUser.username);
+            setPlan(prefetchedUser.plan);
+            setAuth(true);
+            setPageLoading(false);
+            navigate("/home");
+            return;
+        }
         setPageLoadingText(customMessage);
         setPageLoadingSubtext(customSubtext);
         setPageLoading(true);
@@ -131,10 +139,7 @@ export default function App() {
         } catch (err) {
             console.error("Login sync failed", err);
         } finally {
-            // Keep the rotating wheel visible for a smooth, high-fidelity transition into the Home workspace
-            setTimeout(() => {
-                setPageLoading(false);
-            }, 600);
+            setPageLoading(false);
         }
     };
 

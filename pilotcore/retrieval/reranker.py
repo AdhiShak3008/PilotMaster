@@ -1,5 +1,8 @@
-from sentence_transformers import CrossEncoder
 import math
+import os
+
+os.environ.setdefault("TRANSFORMERS_NO_TF", "1")
+os.environ.setdefault("USE_TF", "0")
 
 # Lightweight cross-encoder reranker
 # -----------------------------------
@@ -108,6 +111,7 @@ def get_reranker(model_key: str):
     )
 
     if model_key not in _loaded_rerankers:
+        from sentence_transformers import CrossEncoder
 
         print(f"Loading reranker: {model_name}")
 

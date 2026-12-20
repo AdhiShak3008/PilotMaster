@@ -1,5 +1,11 @@
 FROM python:3.11
 
+ENV TRANSFORMERS_NO_TF=1 \
+    USE_TF=0 \
+    HF_HUB_DISABLE_TELEMETRY=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

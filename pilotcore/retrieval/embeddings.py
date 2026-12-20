@@ -1,7 +1,10 @@
 import os
 import logging
-from sentence_transformers import SentenceTransformer
-from transformers import AutoTokenizer
+
+# Prevent transformers from probing/importing TensorFlow/Keras on PyTorch-only hosts
+os.environ.setdefault("TRANSFORMERS_NO_TF", "1")
+os.environ.setdefault("USE_TF", "0")
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +37,8 @@ def resolve_model_name(model_key: str | None) -> str:
 def get_embedding_model(model_name: str | None = None):
     resolved = resolve_model_name(model_name)
     if resolved not in _loaded_models:
+        from sentence_transformers import SentenceTransformer
+
         logger.info("Loading embedding model: %s", resolved)
         _loaded_models[resolved] = SentenceTransformer(resolved)
     return _loaded_models[resolved]
@@ -42,6 +47,8 @@ def get_embedding_model(model_name: str | None = None):
 def get_embedding_tokenizer(model_name: str | None = None):
     resolved = resolve_model_name(model_name)
     if resolved not in _loaded_tokenizers:
+        from transformers import AutoTokenizer
+
         try:
             _loaded_tokenizers[resolved] = AutoTokenizer.from_pretrained(resolved)
         except Exception:

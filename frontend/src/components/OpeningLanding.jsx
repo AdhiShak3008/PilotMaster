@@ -102,20 +102,23 @@ export default function OpeningLanding({ onLogin, initialMode = "login" }) {
     setLoadingSubtext("Provisioning sample knowledge base & live AI models");
     setLoading(true);
     try {
-      let data = await loginRequest("demo@pilotmaster.ai", "demo12345");
+      // Fast single-round-trip sandbox login
+      let data = await apiRequest("/auth/demo", "POST");
       if (!data || !data.access_token) {
-        // Create demo account if not exists
-        await apiRequest("/auth/signup", "POST", {
-          username: "demo_pilot",
-          email: "demo@pilotmaster.ai",
-          password: "demo12345",
-        });
         data = await loginRequest("demo@pilotmaster.ai", "demo12345");
+        if (!data || !data.access_token) {
+          await apiRequest("/auth/signup", "POST", {
+            username: "demo_pilot",
+            email: "demo@pilotmaster.ai",
+            password: "demo12345",
+          });
+          data = await loginRequest("demo@pilotmaster.ai", "demo12345");
+        }
       }
 
       if (data && data.access_token) {
         localStorage.setItem("token", data.access_token);
-        await onLogin("Entering PilotMaster Sandbox Workspace...", "Launching Dual Mode Observability Ecosystem");
+        await onLogin("Entering PilotMaster Sandbox Workspace...", "Launching Dual Mode Observability Ecosystem", data.user);
       } else {
         setEmail("demo@pilotmaster.ai");
         setPassword("demo12345");
