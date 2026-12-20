@@ -71,7 +71,7 @@ def get_embeddings_batch(texts: list[str], model_name: str | None = None) -> lis
     embeddings = model.encode(
         texts,
         normalize_embeddings=True,
-        batch_size=32,
+        batch_size=64,
         show_progress_bar=False,
     )
     return embeddings.tolist()

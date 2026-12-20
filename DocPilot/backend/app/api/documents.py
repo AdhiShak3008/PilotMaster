@@ -1,5 +1,6 @@
 from fastapi import (
     APIRouter,
+    BackgroundTasks,
     UploadFile,
     File,
     Depends,
@@ -27,6 +28,7 @@ from DocPilot.backend.app.core.dependencies import (
     get_current_user,
 )
 
+from DocPilot.backend.app.db.database import SessionLocal
 from DocPilot.backend.app.db.session import get_db
 
 from DocPilot.backend.app.models.document import Document
@@ -38,12 +40,44 @@ from DocPilot.backend.app.schemas.document import (
 router = APIRouter()
 
 
+def _ingest_document_background(
+    file_path: str,
+    user_id: int,
+    document_id: int,
+    mime_type: str | None,
+    chunker: str | None,
+    embedding_model: str | None,
+) -> None:
+    """Process and index an uploaded document asynchronously with its own DB session."""
+    db = SessionLocal()
+    try:
+        chunks = process_document(
+            file_path,
+            user_id,
+            document_id,
+            mime_type=mime_type,
+            chunking_strategy=chunker,
+            embedding_model=embedding_model,
+        )
+        doc = db.query(Document).filter(Document.id == document_id).first()
+        if doc and chunks:
+            doc.chunks_json = json.dumps(chunks)
+            doc.chunk_count = len(chunks)
+            db.commit()
+    except Exception as exc:
+        print(f"[BackgroundIngest] Failed for document {document_id}: {exc}")
+    finally:
+        db.close()
+
+
 @router.post("/upload")
 async def upload_document(
+    background_tasks: BackgroundTasks,
     files: list[UploadFile] = File(...),
     session_id: int | None = None,
     chunker: str | None = None,
     embedding_model: str | None = None,
+    async_ingest: bool = False,
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -149,6 +183,25 @@ async def upload_document(
         db.add(document)
         db.commit()
         db.refresh(document)
+
+        if async_ingest:
+            background_tasks.add_task(
+                _ingest_document_background,
+                file_path,
+                current_user.id,
+                document.id,
+                file.content_type,
+                chunker,
+                embedding_model,
+            )
+            uploaded_documents.append(
+                {
+                    "document_id": document.id,
+                    "filename": document.filename,
+                    "status": "processing",
+                }
+            )
+            continue
 
         try:
             chunks = process_document(
