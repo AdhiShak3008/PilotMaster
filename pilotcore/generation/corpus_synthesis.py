@@ -35,16 +35,27 @@ def chunk_batches_by_budget(chunks: list, max_chars_per_batch: int = 4500) -> li
 
 
 def _default_llm_call(system_prompt: str, user_prompt: str, model_id: str) -> str:
-    completion = groq_client.chat.completions.create(
-        model=model_id,
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        temperature=0.1,
-        max_tokens=1536,
-    )
-    return completion.choices[0].message.content or ""
+    models_to_try = [model_id]
+    if GROQ_MODEL not in models_to_try:
+        models_to_try.append(GROQ_MODEL)
+
+    for m_id in models_to_try:
+        try:
+            completion = groq_client.chat.completions.create(
+                model=m_id,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                temperature=0.1,
+                max_tokens=2048,
+            )
+            content = (completion.choices[0].message.content or "").strip()
+            if content:
+                return content
+        except Exception as exc:
+            print(f"[CorpusSynthesis] LLM call failed on {m_id}: {exc}")
+    return ""
 
 
 def _format_batch_context(batch: list) -> str:
@@ -115,7 +126,7 @@ def run_corpus_synthesis(
     call_llm = llm_fn or _default_llm_call
 
     reduce_model = model_name if model_name in SUPPORTED_MODELS else GROQ_MODEL
-    map_model = GROQ_FAST_MODEL if GROQ_FAST_MODEL in SUPPORTED_MODELS else reduce_model
+    map_model = reduce_model
 
     map_system = (
         "You are a precise analytical extractor. Extract all facts, figures, dates, "
@@ -131,7 +142,13 @@ def run_corpus_synthesis(
             f"Excerpts (Batch {idx + 1}/{len(batches)}):\n{ctx}\n\n"
             "Extract all relevant facts, numbers, and citations:"
         )
-        return call_llm(map_system, user_msg, map_model)
+        try:
+            note = (call_llm(map_system, user_msg, map_model) or "").strip()
+            if note:
+                return note
+        except Exception as exc:
+            print(f"[CorpusSynthesis] Map batch {idx + 1} fallback to raw excerpt: {exc}")
+        return ctx[:1500]
 
     # Bounded parallelism to stay under Groq RPM/TPM limits
     with ThreadPoolExecutor(max_workers=min(3, len(batches))) as pool:
