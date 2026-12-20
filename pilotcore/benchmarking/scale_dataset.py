@@ -22,19 +22,22 @@ class EvalQuery:
 
 DATASET_PRESETS = {
     "cohere-wikipedia": {
-        "hf_name": "Cohere/wikipedia-22-12-en-embeddings",
+        "hf_name": "CohereLabs/wikipedia-2023-11-embed-multilingual-v3",
+        "hf_config": "en",
         "split": "train",
-        "dimension": 768,
+        "dimension": 1024,
         "has_precomputed_embeddings": True,
     },
     "msmarco": {
         "hf_name": "BeIR/msmarco",
+        "hf_config": "corpus",
         "split": "corpus",
         "dimension": 768,
         "has_precomputed_embeddings": False,
     },
     "synthetic": {
         "hf_name": None,
+        "hf_config": None,
         "split": None,
         "dimension": 768,
         "has_precomputed_embeddings": True,
@@ -88,7 +91,12 @@ def iter_hf_records(
         raise ValueError(f"Unknown Hugging Face dataset preset: {preset_name}")
 
     acls = acl_pool or ["eng", "sales", "hr", "finance", "infra"]
-    ds = load_dataset(preset["hf_name"], split=preset["split"], streaming=True)
+    hf_cfg = preset.get("hf_config")
+    ds = (
+        load_dataset(preset["hf_name"], hf_cfg, split=preset["split"], streaming=True)
+        if hf_cfg
+        else load_dataset(preset["hf_name"], split=preset["split"], streaming=True)
+    )
 
     if preset["has_precomputed_embeddings"]:
         for i, row in enumerate(ds):

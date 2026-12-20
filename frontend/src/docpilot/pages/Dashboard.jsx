@@ -771,55 +771,76 @@ let _cachedModels = null;
     },
   });
 
+  const [uploadProgress, setUploadProgress] = useState("");
+
   const uploadFile = async () => {
     if (files.length === 0 || uploading) return;
     setUploading(true);
+    setUploadProgress("");
     try {
-      const formData = new FormData();
-      for (const file of files) {
-        formData.append("files", file);
+      const useAsyncBatch = files.length > 5;
+      const BATCH_SIZE = useAsyncBatch ? 25 : files.length;
+      const totalBatches = Math.ceil(files.length / BATCH_SIZE);
+      const allUploaded = [];
+
+      for (let i = 0; i < files.length; i += BATCH_SIZE) {
+        const batch = files.slice(i, i + BATCH_SIZE);
+        const batchNum = Math.floor(i / BATCH_SIZE) + 1;
+        if (useAsyncBatch) {
+          setUploadProgress(
+            `Uploading batch ${batchNum}/${totalBatches} (${Math.min(i + batch.length, files.length)}/${files.length} files)...`
+          );
+        }
+
+        const formData = new FormData();
+        for (const file of batch) {
+          formData.append("files", file);
+        }
+
+        const queryParams = new URLSearchParams();
+        if (currentSessionId) queryParams.set("session_id", currentSessionId);
+        if (selectedChunker) queryParams.set("chunker", selectedChunker);
+        if (selectedEmbeddingModel) queryParams.set("embedding_model", selectedEmbeddingModel);
+        if (useAsyncBatch) queryParams.set("async_ingest", "true");
+
+        const url = `/docs/upload${queryParams.toString() ? `?${queryParams.toString()}` : ""}`;
+        const data = await apiRequest(url, "POST", formData);
+        if (data.detail) {
+          alert(data.detail);
+          break;
+        }
+        const batchUploaded = (data.uploaded || []).map((d) => ({
+          ...d,
+          filename: cleanDocName(d.filename),
+        }));
+        allUploaded.push(...batchUploaded);
       }
 
-      const queryParams = new URLSearchParams();
-      if (currentSessionId) queryParams.set("session_id", currentSessionId);
-      if (selectedChunker) queryParams.set("chunker", selectedChunker);
-      if (selectedEmbeddingModel) queryParams.set("embedding_model", selectedEmbeddingModel);
-
-      const url = `/docs/upload${queryParams.toString() ? `?${queryParams.toString()}` : ""}`;
-      const data = await apiRequest(url, "POST", formData);
-      const uploaded = (data.uploaded || []).map((d) => ({
-        ...d,
-        filename: cleanDocName(d.filename),
-      }));
-      if (data.detail) {
-        alert(data.detail);
-      } else {
+      if (allUploaded.length > 0) {
         setFiles([]);
+        setDocuments((prev) => {
+          const existingIds = new Set(prev.map((d) => d.document_id));
+          const newOnes = allUploaded.filter((d) => !existingIds.has(d.document_id));
+          const updated = [...prev, ...newOnes];
+          setSource(
+            updated.length === 1
+              ? cleanDocName(updated[0].filename)
+              : `${updated.length} documents`
+          );
+          return updated;
+        });
 
-        if (uploaded.length > 0) {
-          setDocuments((prev) => {
-            const existingIds = new Set(prev.map((d) => d.document_id));
-            const newOnes = uploaded.filter((d) => !existingIds.has(d.document_id));
-            const updated = [...prev, ...newOnes];
-            setSource(
-              updated.length === 1
-                ? cleanDocName(updated[0].filename)
-                : `${updated.length} documents`
-            );
-            return updated;
-          });
-
-          setSelectedDocumentIds((prev) => {
-            const merged = new Set([...prev, ...uploaded.map((d) => d.document_id)]);
-            return Array.from(merged);
-          });
-        }
+        setSelectedDocumentIds((prev) => {
+          const merged = new Set([...prev, ...allUploaded.map((d) => d.document_id)]);
+          return Array.from(merged);
+        });
       }
     } catch (err) {
       console.error("Upload error:", err);
       alert("Upload failed: " + (err.message || "Network error"));
     } finally {
       setUploading(false);
+      setUploadProgress("");
     }
   };
 
@@ -1020,7 +1041,13 @@ let _cachedModels = null;
     >
       {(initialLoading || uploading) && (
         <LoadingOverlay
-          text={uploading ? "Ingesting & indexing documents..." : experimentMode ? "Loading Experimental DocPilot..." : "Loading Production DocPilot..."}
+          text={
+            uploading
+              ? uploadProgress || "Ingesting & indexing documents..."
+              : experimentMode
+              ? "Loading Experimental DocPilot..."
+              : "Loading Production DocPilot..."
+          }
           subtext={experimentMode ? "Dual Mode Laboratory · PilotCore Kernel" : "Enterprise Observable Document Intelligence"}
         />
       )}
