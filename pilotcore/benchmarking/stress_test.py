@@ -33,6 +33,7 @@ class StressTestConfig:
     enable_acl_prefilter: bool = True
     enable_day2_churn: bool = True
     churn_interval_ms: int = 50
+    skip_ingest: bool = False
     top_k: int = 10
     tracepilot_url: str = TRACEPILOT_URL
     emit_traces: bool = True
@@ -195,17 +196,18 @@ async def run_stress_test(
     client = client_factory() if client_factory else None
     backend = QdrantBackend(index_config=idx_cfg, client=client)
 
-    backend.reset(user_id=None, collection_name=cfg.collection_name)
-    stream_ingest_to_qdrant(
-        backend=backend,
-        collection_name=cfg.collection_name,
-        preset_name="synthetic",
-        max_vectors=cfg.initial_vectors,
-        batch_size=256,
-        dimension=cfg.dimension,
-        tenant_count=cfg.tenant_count,
-        sample_queries_count=0,
-    )
+    if not cfg.skip_ingest:
+        backend.reset(user_id=None, collection_name=cfg.collection_name)
+        stream_ingest_to_qdrant(
+            backend=backend,
+            collection_name=cfg.collection_name,
+            preset_name="synthetic",
+            max_vectors=cfg.initial_vectors,
+            batch_size=256,
+            dimension=cfg.dimension,
+            tenant_count=cfg.tenant_count,
+            sample_queries_count=0,
+        )
 
     np_rng = np.random.default_rng(7)
     sem = asyncio.Semaphore(max(cfg.concurrency, 1))
@@ -302,6 +304,8 @@ async def run_stress_test(
 
 def main():
     parser = argparse.ArgumentParser(description="PilotMaster Phase 3 Production Stress Test")
+    parser.add_argument("--collection", default="pilotmaster_stress_test")
+    parser.add_argument("--skip-ingest", action="store_true")
     parser.add_argument("--vectors", type=int, default=2000)
     parser.add_argument("--queries", type=int, default=200)
     parser.add_argument("--concurrency", type=int, default=16)
@@ -312,6 +316,8 @@ def main():
     args = parser.parse_args()
 
     cfg = StressTestConfig(
+        collection_name=args.collection,
+        skip_ingest=args.skip_ingest,
         initial_vectors=args.vectors,
         total_queries=args.queries,
         concurrency=args.concurrency,
