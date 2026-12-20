@@ -772,6 +772,7 @@ let _cachedModels = null;
   });
 
   const [uploadProgress, setUploadProgress] = useState("");
+  const [synthesisMode, setSynthesisMode] = useState(false);
 
   const uploadFile = async () => {
     if (files.length === 0 || uploading) return;
@@ -880,6 +881,7 @@ let _cachedModels = null;
         session_id: currentSessionId,
         model_name: selectedModel,
         mode: experimentMode ? "experimental" : "production",
+        synthesis_mode: synthesisMode,
         document_ids:
           selectedDocumentIds && selectedDocumentIds.length > 0
             ? selectedDocumentIds
@@ -2162,6 +2164,38 @@ let _cachedModels = null;
                     </div>
                   )}
                 </CustomSelector>
+
+                <button
+                  type="button"
+                  onClick={() => setSynthesisMode((v) => !v)}
+                  title="Map-Reduce synthesis across up to 40 chunks for multi-doc summaries and financial rollups"
+                  style={{
+                    padding: "6px 12px",
+                    borderRadius: "10px",
+                    border: synthesisMode
+                      ? `1px solid ${experimentMode ? "rgba(168, 85, 247, 0.7)" : "rgba(59, 130, 246, 0.7)"}`
+                      : "1px solid rgba(255, 255, 255, 0.12)",
+                    background: synthesisMode
+                      ? experimentMode
+                        ? "rgba(168, 85, 247, 0.22)"
+                        : "rgba(59, 130, 246, 0.22)"
+                      : "rgba(255, 255, 255, 0.04)",
+                    color: synthesisMode
+                      ? experimentMode
+                        ? "#e9d5ff"
+                        : "#bfdbfe"
+                      : "var(--text-muted)",
+                    cursor: "pointer",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  <span>{synthesisMode ? "✓ Corpus Synthesis" : "Corpus Synthesis"}</span>
+                </button>
 
                 {/* EXPERIMENTAL PIPELINE SELECTORS */}
                 {experimentMode && (

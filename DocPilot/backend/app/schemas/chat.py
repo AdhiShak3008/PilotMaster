@@ -22,3 +22,4 @@ class ChatRequest(BaseModel):
     document_ids: list[int] | None = None
     chunker: str | None = None
     embedding_model: str | None = None
+    synthesis_mode: bool = False

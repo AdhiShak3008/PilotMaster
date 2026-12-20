@@ -22,6 +22,7 @@ def ask_question(
     chunker=None,
     embedding_model=None,
     chat_history=None,
+    synthesis_mode=False,
 ):
     print("RAG document_ids =", document_ids)
     print("\n===== FRONTEND VALUES =====")
@@ -58,6 +59,18 @@ def ask_question(
 
     print("context_compress   =", config.context_compression)
     print("=============================\n")
+
+    if synthesis_mode:
+        from pilotcore.generation.corpus_synthesis import run_corpus_synthesis
+
+        return run_corpus_synthesis(
+            query=question,
+            user_id=user_id,
+            source=source,
+            document_ids=document_ids,
+            model_name=model_name,
+            experiment_config=config,
+        )
 
     trace = run_pipeline(
         query=question,
