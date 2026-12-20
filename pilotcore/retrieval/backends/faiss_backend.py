@@ -133,12 +133,14 @@ def save_index(
     with open(get_docs_path(user_id), "wb") as f:
         pickle.dump(documents, f)
 
-    try:
-        bm25 = build_bm25(documents)
-        if bm25 is not None:
-            save_bm25(bm25, get_bm25_path(user_id))
-    except Exception as e:
-        print(f"BM25 save failed: {e}")
+    # Invalidate stale BM25 cache instead of rebuilding O(N^2) on every document;
+    # load_user_bm25() rebuilds it lazily once when lexical/hybrid search runs.
+    bm25_path = get_bm25_path(user_id)
+    if os.path.exists(bm25_path):
+        try:
+            os.remove(bm25_path)
+        except Exception:
+            pass
 
 
 class FaissBackend(VectorStoreBackend):
@@ -201,7 +203,7 @@ class FaissBackend(VectorStoreBackend):
         index = load_user_index(user_id, dimension=dimension, model_name=embedding_model)
         documents = load_user_documents(user_id)
 
-        if len(documents) > 0 and (index.ntotal == 0 or index.ntotal < len(documents)):
+        if len(documents) > 0 and index.ntotal == 0:
             try:
                 texts = [doc.get("text", "") for doc in documents if doc.get("text")]
                 if texts:
