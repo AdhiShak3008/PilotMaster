@@ -159,9 +159,8 @@ def retrieve(
 
         trace.spans.append(span)
 
+        from pilotcore.retrieval.backends import QdrantBackend, get_vector_backend
         from pilotcore.retrieval.embeddings import get_embedding
-
-        from pilotcore.schemas.retrieval import RetrievalResult
 
         query = kwargs.pop("query")
         user_id = kwargs.pop("user_id", None)
@@ -169,9 +168,34 @@ def retrieve(
         trace_id = kwargs.pop("trace_id")
         top_k = kwargs.pop("top_k", 7)
         document_ids = kwargs.pop("document_ids", None)
+        acl_groups = kwargs.pop("acl_groups", None)
         embedding_model = getattr(experiment_config, "embedding_model", None)
+        active_backend = kwargs.pop("backend", None) or get_vector_backend()
 
         query_embedding = get_embedding(query, embedding_model)
+
+        if isinstance(active_backend, QdrantBackend):
+            fetch_k = max(top_k * 2, 20) if getattr(experiment_config, "reranker", False) else top_k
+            result = active_backend.search_hybrid(
+                user_id=user_id,
+                query_text=query,
+                query_embedding=query_embedding,
+                trace_id=trace_id,
+                source=source,
+                document_ids=document_ids,
+                acl_groups=acl_groups,
+                top_k=fetch_k,
+                embedding_model=embedding_model,
+            )
+            result.retrieved_chunks = apply_post_processing(
+                chunks=result.retrieved_chunks,
+                query=query,
+                top_k=top_k,
+                experiment_config=experiment_config,
+            )[:top_k]
+            end_span(span)
+            return result
+
         vector_result = search_vectors(
             user_id=user_id,
             query_embedding=query_embedding,
@@ -180,6 +204,7 @@ def retrieve(
             trace_id=trace_id,
             top_k=top_k,
             embedding_model=embedding_model,
+            backend=active_backend,
         )
 
         lexical_result = retrieve_chunks(

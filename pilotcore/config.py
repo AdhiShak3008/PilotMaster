@@ -55,8 +55,12 @@ QDRANT_PREFER_GRPC = os.getenv("QDRANT_PREFER_GRPC", "true").lower() in ("1", "t
 QDRANT_API_KEY = os.getenv("QDRANT_API_KEY") or None
 QDRANT_COLLECTION_PREFIX = os.getenv("QDRANT_COLLECTION_PREFIX", "pilotmaster")
 QDRANT_SHARD_NUMBER = int(os.getenv("QDRANT_SHARD_NUMBER", "4"))
+QDRANT_REPLICATION_FACTOR = int(os.getenv("QDRANT_REPLICATION_FACTOR", "1"))
 QDRANT_MEMMAP_THRESHOLD_KB = int(os.getenv("QDRANT_MEMMAP_THRESHOLD_KB", "20000"))
 QDRANT_QUANTIZATION = os.getenv("QDRANT_QUANTIZATION", "none").strip().lower()
+
+# Distributed Ingestion Queue
+REDIS_URL = os.getenv("REDIS_URL") or None
 
 # =========================
 # Execution Version Identity

@@ -11,6 +11,7 @@ class IndexConfig:
 
     dimension: int = 768
     shard_number: int = 4
+    replication_factor: int = 1
     on_disk: bool = True
     hnsw_on_disk: bool = True
     memmap_threshold_kb: int = 20000

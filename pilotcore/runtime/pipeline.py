@@ -369,10 +369,15 @@ def _emit_trace(
         },
 
     }
-    print("\n===== PIPELINE CONFIG =====")
-    print(payload["pipeline_config"])
-    print("===========================\n")
-    # 1. Direct database save for guaranteed in-process persistence
+    from pilotcore.tracing.telemetry import enqueue_task
+
+    enqueue_task(_persist_trace_payload, payload)
+
+
+def _persist_trace_payload(payload: dict) -> None:
+    """Persist trace to TracePilot DB or HTTP fallback on background telemetry thread."""
+    from pilotcore.tracing.telemetry import enqueue_http_post
+
     saved_directly = False
     try:
         from TracePilot.backend.app.tracing.trace_manager import save_trace as direct_save_trace
@@ -412,18 +417,12 @@ def _emit_trace(
         )
         direct_save_trace(tp_trace)
         saved_directly = True
-        print(f"[TracePilot] Direct DB save succeeded for trace {payload['trace_id']}")
     except Exception as d_err:
         print(f"[TracePilot] Direct DB save fallback failed: {repr(d_err)}")
 
-    # 2. HTTP ingest fallback if direct DB save didn't execute
     if not saved_directly:
-        try:
-            resp = requests.post(
-                f"{TRACEPILOT_URL}/tracepilot/ingest",
-                json=payload,
-                timeout=5,
-            )
-            print(f"[TracePilot] HTTP ingest status={resp.status_code}")
-        except Exception as e:
-            print(f"[TracePilot] HTTP ingest failed: {repr(e)}")
+        enqueue_http_post(
+            f"{TRACEPILOT_URL}/tracepilot/ingest",
+            payload,
+            timeout=0.5,
+        )

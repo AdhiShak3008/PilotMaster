@@ -1,5 +1,6 @@
 import time
 
+from pilotcore.retrieval.backends import QdrantBackend, get_vector_backend
 from pilotcore.retrieval.vector_store import (
     load_user_documents,
     load_user_bm25,
@@ -10,7 +11,31 @@ from pilotcore.tracing.telemetry import emit_event
 from pilotcore.retrieval.bm25 import tokenize
 
 
-def retrieve_chunks(user_id, query, trace_id, source=None, document_ids=None, top_k=7, **_):
+def retrieve_chunks(
+    user_id,
+    query,
+    trace_id,
+    source=None,
+    document_ids=None,
+    acl_groups=None,
+    top_k=7,
+    embedding_model=None,
+    backend=None,
+    **_,
+):
+    active_backend = backend or get_vector_backend()
+    if isinstance(active_backend, QdrantBackend):
+        return active_backend.search_sparse(
+            user_id=user_id,
+            query_text=query,
+            trace_id=trace_id,
+            source=source,
+            document_ids=document_ids,
+            acl_groups=acl_groups,
+            top_k=top_k,
+            embedding_model=embedding_model,
+        )
+
     start_time = time.perf_counter()
 
     documents = load_user_documents(user_id)

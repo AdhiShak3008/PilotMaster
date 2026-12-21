@@ -28,11 +28,20 @@ class ChunkingRuntime:
             List of chunk dictionaries containing text and metadata.
         """
 
+        document_id = kwargs.pop("document_id", None)
+
         chunker_class = get_chunker(strategy)
 
         chunker = chunker_class()
 
-        return chunker.chunk(
+        chunks = chunker.chunk(
             text=text,
             **kwargs,
         )
+
+        for idx, ch in enumerate(chunks):
+            if isinstance(ch, dict) and not ch.get("chunk_id"):
+                prefix = f"{document_id}_" if document_id is not None else ""
+                ch["chunk_id"] = f"{prefix}c{idx}"
+
+        return chunks

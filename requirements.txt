@@ -31,7 +31,10 @@ markdown==3.8
 
 sqlalchemy==2.0.41
 psycopg[binary]
+psycopg-pool>=3.2.0
 psycopg2-binary==2.9.10
+redis>=5.0.0
+arq>=0.26.0
 
 passlib[bcrypt]==1.7.4
 bcrypt==4.0.1

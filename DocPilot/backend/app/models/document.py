@@ -10,7 +10,7 @@ class Document(Base):
 
     id = Column(Integer, primary_key=True, index=True)
 
-    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
 
     session_id = Column(Integer, ForeignKey("chat_sessions.id"), nullable=True, index=True)
 

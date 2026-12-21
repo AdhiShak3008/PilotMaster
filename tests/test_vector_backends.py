@@ -170,6 +170,80 @@ class TestVectorBackends(unittest.TestCase):
         self.assertEqual(stats["backend"], "qdrant")
         self.assertEqual(stats["points_count"], 2)  # doc_2 (tenant_a) + doc_3 (tenant_b)
 
+    def test_qdrant_hybrid_rrf_skips_bm25_pkl(self):
+        from pilotcore.retrieval.runtime import retrieve
+        from pilotcore.runtime.experiment_config import ExperimentConfig
+        from pilotcore.tracing.trace_manager import create_trace
+
+        client = QdrantClient(":memory:")
+        backend = QdrantBackend(
+            client=client,
+            index_config=IndexConfig(
+                dimension=4,
+                shard_number=4,
+                quantization="bq",
+                oversampling=4.0,
+                rescore=True,
+            ),
+        )
+        chunks = [
+            {
+                "document_id": "doc_1",
+                "chunk_id": "c1",
+                "text": "Qdrant binary quantization oversampling and RRF fusion",
+                "source": "qdrant.md",
+                "page": 1,
+                "acl_groups": ["infra"],
+            },
+            {
+                "document_id": "doc_2",
+                "chunk_id": "c2",
+                "text": "Unrelated HR holiday policy",
+                "source": "hr.md",
+                "page": 1,
+                "acl_groups": ["hr"],
+            },
+        ]
+        backend.upsert_chunks(
+            user_id="tenant_a",
+            chunks=chunks,
+            embeddings=[[1.0, 0.0, 0.0, 0.0], [0.1, 0.9, 0.0, 0.0]],
+        )
+
+        # Direct hybrid RRF search with ACL pre-filter
+        hybrid_res = backend.search_hybrid(
+            user_id="tenant_a",
+            query_text="binary quantization RRF",
+            query_embedding=[1.0, 0.0, 0.0, 0.0],
+            acl_groups=["infra"],
+            top_k=5,
+        )
+        self.assertEqual(len(hybrid_res.retrieved_chunks), 1)
+        self.assertEqual(hybrid_res.retrieved_chunks[0].chunk.document_id, "doc_1")
+        self.assertEqual(hybrid_res.retriever_version, "qdrant_hybrid_rrf_v1")
+
+        # Verify runtime.retrieve(strategy='hybrid') NEVER calls load_user_bm25 or load_user_documents
+        trace = create_trace("t_hybrid", "binary quantization RRF")
+        cfg = ExperimentConfig(retrieval_method="hybrid", reranker=False, deduplication=False)
+        with (
+            patch("pilotcore.retrieval.retriever.load_user_bm25", side_effect=AssertionError("bm25.pkl must not be loaded")),
+            patch("pilotcore.retrieval.retriever.load_user_documents", side_effect=AssertionError("documents.pkl must not be loaded")),
+            patch("pilotcore.retrieval.embeddings.get_embedding", return_value=[1.0, 0.0, 0.0, 0.0]),
+        ):
+            res = retrieve(
+                strategy="hybrid",
+                query="binary quantization RRF",
+                user_id="tenant_a",
+                acl_groups=["infra"],
+                trace_id="t_hybrid",
+                trace=trace,
+                top_k=5,
+                experiment_config=cfg,
+                backend=backend,
+            )
+        self.assertEqual(len(res.retrieved_chunks), 1)
+        self.assertEqual(res.retrieved_chunks[0].chunk.document_id, "doc_1")
+
 
 if __name__ == "__main__":
     unittest.main()

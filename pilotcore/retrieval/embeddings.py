@@ -24,8 +24,21 @@ EMBEDDING_MODELS = {
 }
 
 DEFAULT_MODEL_KEY = "all-mpnet-base-v2"
+DEFAULT_BATCH_SIZE = int(os.getenv("EMBEDDING_BATCH_SIZE", "64"))
 _loaded_models = {}
 _loaded_tokenizers = {}
+
+
+def _resolve_device() -> str:
+    explicit = os.getenv("EMBEDDING_DEVICE")
+    if explicit:
+        return explicit
+    try:
+        import torch
+
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    except Exception:
+        return "cpu"
 
 
 def resolve_model_name(model_key: str | None) -> str:
@@ -39,8 +52,9 @@ def get_embedding_model(model_name: str | None = None):
     if resolved not in _loaded_models:
         from sentence_transformers import SentenceTransformer
 
-        logger.info("Loading embedding model: %s", resolved)
-        _loaded_models[resolved] = SentenceTransformer(resolved)
+        device = _resolve_device()
+        logger.info("Loading embedding model: %s on %s", resolved, device)
+        _loaded_models[resolved] = SentenceTransformer(resolved, device=device)
     return _loaded_models[resolved]
 
 
@@ -71,7 +85,7 @@ def get_embeddings_batch(texts: list[str], model_name: str | None = None) -> lis
     embeddings = model.encode(
         texts,
         normalize_embeddings=True,
-        batch_size=64,
+        batch_size=DEFAULT_BATCH_SIZE,
         show_progress_bar=False,
     )
     return embeddings.tolist()

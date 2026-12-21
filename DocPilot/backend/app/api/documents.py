@@ -9,12 +9,12 @@ from fastapi import (
 
 from sqlalchemy.orm import Session
 
-from concurrent.futures import ThreadPoolExecutor
 import shutil
 import os
 import uuid
 import json
 
+from DocPilot.backend.app.services.ingest_queue import enqueue_ingest_job
 from DocPilot.backend.app.services.ingestion import (
     process_document,
     TextExtractionError,
@@ -39,37 +39,19 @@ from DocPilot.backend.app.schemas.document import (
 )
 
 router = APIRouter()
-_INGEST_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="docpilot-ingest")
 
 
-def _ingest_document_background(
-    file_path: str,
-    user_id: int,
-    document_id: int,
-    mime_type: str | None,
-    chunker: str | None,
-    embedding_model: str | None,
-) -> None:
-    """Process and index an uploaded document asynchronously with its own DB session."""
-    db = SessionLocal()
-    try:
-        chunks = process_document(
-            file_path,
-            user_id,
-            document_id,
-            mime_type=mime_type,
-            chunking_strategy=chunker,
-            embedding_model=embedding_model,
-        )
-        doc = db.query(Document).filter(Document.id == document_id).first()
-        if doc and chunks:
-            doc.chunks_json = json.dumps(chunks)
-            doc.chunk_count = len(chunks)
-            db.commit()
-    except Exception as exc:
-        print(f"[BackgroundIngest] Failed for document {document_id}: {exc}")
-    finally:
-        db.close()
+def _apply_chunk_metadata(doc: Document, chunks: list, vector_backend: str | None = None) -> None:
+    """Persist chunk_count; store chunks_json in Postgres only when VECTOR_BACKEND == 'faiss'."""
+    from pilotcore.config import VECTOR_BACKEND
+
+    active = (vector_backend or VECTOR_BACKEND or "faiss").strip().lower()
+    if active != "qdrant":
+        doc.chunks_json = json.dumps(chunks)
+    else:
+        doc.chunks_json = None
+    doc.chunk_count = len(chunks)
+    doc.status = "processed"
 
 
 @router.post("/upload")
@@ -173,20 +155,20 @@ async def upload_document(
             db.commit()
 
             for doc, file_path, content_type in pending_items:
-                _INGEST_EXECUTOR.submit(
-                    _ingest_document_background,
-                    file_path,
-                    current_user.id,
-                    doc.id,
-                    content_type,
-                    chunker,
-                    embedding_model,
+                queue_mode = enqueue_ingest_job(
+                    file_path=file_path,
+                    user_id=current_user.id,
+                    document_id=doc.id,
+                    mime_type=content_type,
+                    chunker=chunker,
+                    embedding_model=embedding_model,
                 )
                 uploaded_documents.append(
                     {
                         "document_id": doc.id,
                         "filename": doc.filename,
                         "status": "processing",
+                        "queue": queue_mode,
                     }
                 )
 
@@ -271,8 +253,7 @@ async def upload_document(
                 embedding_model=embedding_model,
             )
             if chunks:
-                document.chunks_json = json.dumps(chunks)
-                document.chunk_count = len(chunks)
+                _apply_chunk_metadata(document, chunks)
                 db.commit()
 
         except TextExtractionError as exc:

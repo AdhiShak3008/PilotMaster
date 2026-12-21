@@ -1,14 +1,56 @@
 import os
-import psycopg
 from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://localhost/tracepilot")
 
+_pool: ConnectionPool | None = None
+
+
+class _PooledConnection:
+    """Proxy around a psycopg pooled connection whose .close() returns it to the pool."""
+
+    def __init__(self, pool: ConnectionPool, conn):
+        self._pool = pool
+        self._conn = conn
+        self._returned = False
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    def close(self):
+        if not self._returned:
+            self._returned = True
+            self._pool.putconn(self._conn)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if exc_type is not None:
+            try:
+                self._conn.rollback()
+            except Exception:
+                pass
+        self.close()
+
+
+def get_pool() -> ConnectionPool:
+    global _pool
+    if _pool is None:
+        _pool = ConnectionPool(
+            conninfo=DATABASE_URL,
+            min_size=2,
+            max_size=20,
+            kwargs={"row_factory": dict_row},
+            open=True,
+        )
+    return _pool
+
 
 def get_connection():
-    conn = psycopg.connect(DATABASE_URL)
-    conn.row_factory = dict_row
-    return conn
+    pool = get_pool()
+    return _PooledConnection(pool, pool.getconn())
 
 
 def init_db():

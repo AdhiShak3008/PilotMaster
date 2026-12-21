@@ -1,13 +1,21 @@
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import declarative_base, sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy.pool import QueuePool
 
 from pilotcore.config import DATABASE_URL
 
-engine = create_engine(
-    DATABASE_URL,
-    pool_pre_ping=True,
-    poolclass=NullPool,
+_is_sqlite = bool(DATABASE_URL and DATABASE_URL.startswith("sqlite"))
+engine = (
+    create_engine(DATABASE_URL, pool_pre_ping=True)
+    if _is_sqlite
+    else create_engine(
+        DATABASE_URL,
+        pool_pre_ping=True,
+        poolclass=QueuePool,
+        pool_size=20,
+        max_overflow=20,
+        pool_recycle=1800,
+    )
 )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

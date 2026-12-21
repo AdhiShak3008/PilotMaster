@@ -30,6 +30,7 @@ class QuantizationProfile:
     cross_encoder_rerank: bool = False
     cross_encoder_model: str = "tinybert"
     candidate_k: int = 10
+    use_hybrid: bool = False
 
 
 DEFAULT_QUANTIZATION_PROFILES = [
@@ -117,17 +118,31 @@ def evaluate_quantization_profile(
 
     for q in queries:
         t0 = time.perf_counter()
-        res = backend.search(
-            user_id=q.user_id,
-            query_embedding=q.query_embedding,
-            acl_groups=q.acl_groups,
-            top_k=fetch_k,
-            collection_name=col_name,
-            search_params={
-                "oversampling": profile.oversampling,
-                "rescore": profile.rescore,
-            },
-        )
+        if profile.use_hybrid:
+            res = backend.search_hybrid(
+                user_id=q.user_id,
+                query_text=q.query_text,
+                query_embedding=q.query_embedding,
+                acl_groups=q.acl_groups,
+                top_k=fetch_k,
+                collection_name=col_name,
+                search_params={
+                    "oversampling": profile.oversampling,
+                    "rescore": profile.rescore,
+                },
+            )
+        else:
+            res = backend.search(
+                user_id=q.user_id,
+                query_embedding=q.query_embedding,
+                acl_groups=q.acl_groups,
+                top_k=fetch_k,
+                collection_name=col_name,
+                search_params={
+                    "oversampling": profile.oversampling,
+                    "rescore": profile.rescore,
+                },
+            )
         chunks = res.retrieved_chunks
 
         if profile.cross_encoder_rerank and chunks:

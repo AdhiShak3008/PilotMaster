@@ -4,7 +4,11 @@ from qdrant_client import QdrantClient
 
 from pilotcore.benchmarking.benchmark_models import BenchmarkResult
 from pilotcore.benchmarking.ir_metrics import ndcg_at_k, recall_at_k
-from pilotcore.benchmarking.quantization_benchmark import run_quantization_benchmark
+from pilotcore.benchmarking.quantization_benchmark import (
+    QuantizationProfile,
+    evaluate_quantization_profile,
+    run_quantization_benchmark,
+)
 
 
 def _stub_reranker(query, candidate_chunks, top_k=10, model_key="tinybert"):
@@ -47,6 +51,27 @@ class TestQuantizationBenchmark(unittest.TestCase):
             self.assertGreater(r.ndcg_at_10, 0.7)
             self.assertGreater(r.ram_mb, 0.0)
             self.assertGreaterEqual(r.latency, 0.0)
+
+    def test_qdrant_hybrid_recall_parity(self):
+        client = QdrantClient(":memory:")
+        hybrid_profile = QuantizationProfile(
+            name="bq_hybrid_rrf",
+            quantization="bq",
+            oversampling=4.0,
+            rescore=True,
+            use_hybrid=True,
+        )
+        res = evaluate_quantization_profile(
+            profile=hybrid_profile,
+            eval_queries=[],
+            preset_name="synthetic",
+            max_vectors=120,
+            dimension=32,
+            batch_size=40,
+            client_factory=lambda: client,
+        )
+        self.assertGreater(res.recall_at_10, 0.7)
+        self.assertGreater(res.ndcg_at_10, 0.7)
 
 
 if __name__ == "__main__":

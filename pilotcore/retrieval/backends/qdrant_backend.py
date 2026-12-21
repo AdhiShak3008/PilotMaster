@@ -1,6 +1,8 @@
+from collections import Counter
 import re
 import time
 import uuid
+import zlib
 from typing import Any, Optional
 
 from qdrant_client import QdrantClient, models
@@ -12,15 +14,40 @@ from pilotcore.config import (
     QDRANT_MEMMAP_THRESHOLD_KB,
     QDRANT_PREFER_GRPC,
     QDRANT_QUANTIZATION,
+    QDRANT_REPLICATION_FACTOR,
     QDRANT_SHARD_NUMBER,
     QDRANT_URL,
 )
 from pilotcore.retrieval.backends.base import IndexConfig, VectorStoreBackend
+from pilotcore.retrieval.bm25 import tokenize
 from pilotcore.schemas.chunk import Chunk
 from pilotcore.schemas.retrieval import RetrievalResult, RetrievedChunk
 from pilotcore.tracing.telemetry import emit_event
 
+DENSE_VECTOR_NAME = "dense"
+SPARSE_VECTOR_NAME = "sparse"
 _POINT_NAMESPACE = uuid.UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
+
+
+def encode_sparse_bm25(text: str, k1: float = 1.2) -> models.SparseVector:
+    """Deterministically encode text into a BM25-TF sparse vector; Qdrant Modifier.IDF applies IDF."""
+    tokens = tokenize(text or "")
+    if not tokens:
+        return models.SparseVector(indices=[], values=[])
+
+    counts = Counter(tokens)
+    hashed: dict[int, float] = {}
+    for tok, tf in counts.items():
+        idx = zlib.crc32(tok.encode("utf-8")) & 0x7FFFFFFF
+        tf_weight = (tf * (k1 + 1.0)) / (tf + k1)
+        # Sum on rare hash collision so indices remain strictly unique
+        hashed[idx] = hashed.get(idx, 0.0) + float(tf_weight)
+
+    sorted_items = sorted(hashed.items())
+    return models.SparseVector(
+        indices=[i for i, _ in sorted_items],
+        values=[v for _, v in sorted_items],
+    )
 
 
 def _slugify(value: Optional[str]) -> str:
@@ -81,6 +108,7 @@ class QdrantBackend(VectorStoreBackend):
         self.collection_prefix = collection_prefix or QDRANT_COLLECTION_PREFIX
         self.index_config = index_config or IndexConfig(
             shard_number=QDRANT_SHARD_NUMBER,
+            replication_factor=QDRANT_REPLICATION_FACTOR,
             on_disk=True,
             hnsw_on_disk=True,
             memmap_threshold_kb=QDRANT_MEMMAP_THRESHOLD_KB,
@@ -109,7 +137,7 @@ class QdrantBackend(VectorStoreBackend):
         if collection_name:
             return collection_name
         slug = _slugify(embedding_model)
-        if slug == "all_mpnet_base_v2":
+        if slug in ("all-mpnet-base-v2", "all_mpnet_base_v2"):
             slug = "default"
         return f"{self.collection_prefix}_{slug}"
 
@@ -127,12 +155,20 @@ class QdrantBackend(VectorStoreBackend):
             quant_cfg = _build_quantization_config(cfg.quantization)
             self.client.create_collection(
                 collection_name=collection_name,
-                vectors_config=models.VectorParams(
-                    size=dimension,
-                    distance=models.Distance.COSINE,
-                    on_disk=cfg.on_disk,
-                ),
+                vectors_config={
+                    DENSE_VECTOR_NAME: models.VectorParams(
+                        size=dimension,
+                        distance=models.Distance.COSINE,
+                        on_disk=cfg.on_disk,
+                    )
+                },
+                sparse_vectors_config={
+                    SPARSE_VECTOR_NAME: models.SparseVectorParams(
+                        modifier=models.Modifier.IDF,
+                    )
+                },
                 shard_number=cfg.shard_number,
+                replication_factor=cfg.replication_factor,
                 hnsw_config=models.HnswConfigDiff(
                     m=cfg.hnsw_m,
                     ef_construct=cfg.hnsw_ef_construct,
@@ -188,11 +224,12 @@ class QdrantBackend(VectorStoreBackend):
             acl_groups = chunk.get("acl_groups") or metadata.get("acl_groups") or []
 
             point_id = _deterministic_point_id(user_id, doc_id, chunk_id)
+            text = chunk.get("text", "")
             payload = {
                 "user_id": str(user_id) if user_id is not None else "",
                 "document_id": doc_id,
                 "chunk_id": str(chunk_id) if chunk_id is not None else point_id,
-                "text": chunk.get("text", ""),
+                "text": text,
                 "source": chunk.get("source") or chunk.get("source_file"),
                 "page": chunk.get("page"),
                 "acl_groups": [str(g) for g in acl_groups],
@@ -201,7 +238,10 @@ class QdrantBackend(VectorStoreBackend):
             points.append(
                 models.PointStruct(
                     id=point_id,
-                    vector=vec,
+                    vector={
+                        DENSE_VECTOR_NAME: vec,
+                        SPARSE_VECTOR_NAME: encode_sparse_bm25(text),
+                    },
                     payload=payload,
                 )
             )
@@ -261,6 +301,72 @@ class QdrantBackend(VectorStoreBackend):
 
         return models.Filter(must=must) if must else None
 
+    def _build_search_params(
+        self, search_params: Optional[dict[str, Any]] = None
+    ) -> Optional[models.SearchParams]:
+        if not search_params and self.index_config.quantization == "none":
+            return None
+
+        sp = search_params or {}
+        oversampling = sp.get("oversampling", self.index_config.oversampling)
+        rescore = sp.get("rescore", self.index_config.rescore)
+        hnsw_ef = sp.get("hnsw_ef")
+
+        quant_params = None
+        if (
+            self.index_config.quantization != "none"
+            or "oversampling" in sp
+            or "rescore" in sp
+        ):
+            quant_params = models.QuantizationSearchParams(
+                oversampling=float(oversampling) if oversampling else 1.0,
+                rescore=bool(rescore),
+            )
+
+        return models.SearchParams(
+            hnsw_ef=hnsw_ef,
+            quantization=quant_params,
+        )
+
+    def _points_to_retrieved_chunks(
+        self,
+        points,
+        user_id: int | str | None,
+        mode: str = "dense",
+    ) -> list[RetrievedChunk]:
+        retrieved_chunks: list[RetrievedChunk] = []
+        for rank, point in enumerate(points, start=1):
+            payload = point.payload or {}
+            doc_id = str(payload.get("document_id", ""))
+            score = float(point.score) if point.score is not None else 0.0
+
+            kwargs: dict[str, Any] = {
+                "chunk": Chunk(
+                    chunk_id=str(payload.get("chunk_id", point.id)),
+                    document_id=doc_id,
+                    user_id=str(user_id),
+                    text=payload.get("text", ""),
+                    source=payload.get("source"),
+                    page_number=payload.get("page"),
+                    metadata=payload.get("metadata", {}),
+                ),
+                "score": score,
+            }
+            if mode == "dense":
+                kwargs["dense_score"] = score
+                kwargs["dense_rank"] = rank
+                kwargs["retrieval_sources"] = ["dense"]
+            elif mode == "sparse":
+                kwargs["bm25_score"] = score
+                kwargs["bm25_rank"] = rank
+                kwargs["retrieval_sources"] = ["sparse_bm25"]
+            else:
+                kwargs["rrf_score"] = score
+                kwargs["retrieval_sources"] = ["dense", "sparse_bm25"]
+
+            retrieved_chunks.append(RetrievedChunk(**kwargs))
+        return retrieved_chunks
+
     def search(
         self,
         user_id: int | str,
@@ -293,63 +399,21 @@ class QdrantBackend(VectorStoreBackend):
             document_ids=document_ids,
             acl_groups=acl_groups,
         )
-
-        qdrant_search_params = None
-        if search_params or self.index_config.quantization != "none":
-            sp = search_params or {}
-            oversampling = sp.get("oversampling", self.index_config.oversampling)
-            rescore = sp.get("rescore", self.index_config.rescore)
-            hnsw_ef = sp.get("hnsw_ef")
-
-            quant_params = None
-            if (
-                self.index_config.quantization != "none"
-                or "oversampling" in sp
-                or "rescore" in sp
-            ):
-                quant_params = models.QuantizationSearchParams(
-                    oversampling=float(oversampling) if oversampling else 1.0,
-                    rescore=bool(rescore),
-                )
-
-            qdrant_search_params = models.SearchParams(
-                hnsw_ef=hnsw_ef,
-                quantization=quant_params,
-            )
+        qdrant_search_params = self._build_search_params(search_params)
 
         response = self.client.query_points(
             collection_name=col_name,
             query=list(query_embedding),
+            using=DENSE_VECTOR_NAME,
             query_filter=query_filter,
             limit=top_k,
             with_payload=True,
             search_params=qdrant_search_params,
         )
 
-        retrieved_chunks: list[RetrievedChunk] = []
-        for rank, point in enumerate(response.points, start=1):
-            payload = point.payload or {}
-            doc_id = str(payload.get("document_id", ""))
-            score = float(point.score) if point.score is not None else 0.0
-
-            retrieved_chunks.append(
-                RetrievedChunk(
-                    chunk=Chunk(
-                        chunk_id=str(payload.get("chunk_id", point.id)),
-                        document_id=doc_id,
-                        user_id=str(user_id),
-                        text=payload.get("text", ""),
-                        source=payload.get("source"),
-                        page_number=payload.get("page"),
-                        metadata=payload.get("metadata", {}),
-                    ),
-                    score=score,
-                    dense_score=score,
-                    dense_rank=rank,
-                    retrieval_sources=["dense"],
-                )
-            )
-
+        retrieved_chunks = self._points_to_retrieved_chunks(
+            response.points, user_id=user_id, mode="dense"
+        )
         latency_ms = (time.perf_counter() - start_time) * 1000
 
         emit_event(
@@ -370,6 +434,161 @@ class QdrantBackend(VectorStoreBackend):
             retrieved_chunks=retrieved_chunks,
             latency_ms=latency_ms,
             retriever_version="qdrant_v1",
+        )
+
+    def search_sparse(
+        self,
+        user_id: int | str,
+        query_text: str,
+        trace_id: Optional[str] = None,
+        source: Optional[str] = None,
+        document_ids: Optional[list[Any]] = None,
+        acl_groups: Optional[list[str]] = None,
+        top_k: int = 10,
+        embedding_model: Optional[str] = None,
+        collection_name: Optional[str] = None,
+    ) -> RetrievalResult:
+        """Lexical sparse-vector search in Qdrant (replaces in-memory bm25.pkl)."""
+        trace_id = trace_id or "default_trace"
+        start_time = time.perf_counter()
+        col_name = self.resolve_collection_name(embedding_model, collection_name)
+
+        if not self.client.collection_exists(col_name):
+            return RetrievalResult(
+                trace_id=trace_id,
+                query=query_text,
+                retrieved_chunks=[],
+                latency_ms=0,
+                retriever_version="qdrant_sparse_v1",
+            )
+
+        query_filter = self._build_filter(
+            user_id=user_id,
+            source=source,
+            document_ids=document_ids,
+            acl_groups=acl_groups,
+        )
+        sparse_query = encode_sparse_bm25(query_text)
+        response = self.client.query_points(
+            collection_name=col_name,
+            query=sparse_query,
+            using=SPARSE_VECTOR_NAME,
+            query_filter=query_filter,
+            limit=top_k,
+            with_payload=True,
+        )
+
+        retrieved_chunks = self._points_to_retrieved_chunks(
+            response.points, user_id=user_id, mode="sparse"
+        )
+        latency_ms = (time.perf_counter() - start_time) * 1000
+
+        emit_event(
+            "sparse_retrieval.completed",
+            {
+                "trace_id": trace_id,
+                "latency_ms": latency_ms,
+                "retrieved_chunks": len(retrieved_chunks),
+                "user_id": user_id,
+                "backend": "qdrant",
+                "collection": col_name,
+            },
+        )
+
+        return RetrievalResult(
+            trace_id=trace_id,
+            query=query_text,
+            retrieved_chunks=retrieved_chunks,
+            latency_ms=latency_ms,
+            retriever_version="qdrant_sparse_v1",
+        )
+
+    def search_hybrid(
+        self,
+        user_id: int | str,
+        query_text: str,
+        query_embedding: list[float],
+        trace_id: Optional[str] = None,
+        source: Optional[str] = None,
+        document_ids: Optional[list[Any]] = None,
+        acl_groups: Optional[list[str]] = None,
+        top_k: int = 10,
+        prefetch_limit: Optional[int] = None,
+        embedding_model: Optional[str] = None,
+        collection_name: Optional[str] = None,
+        search_params: Optional[dict[str, Any]] = None,
+    ) -> RetrievalResult:
+        """Native Qdrant hybrid retrieval using Prefetch (dense + sparse) and Fusion.RRF."""
+        trace_id = trace_id or "default_trace"
+        start_time = time.perf_counter()
+        col_name = self.resolve_collection_name(embedding_model, collection_name)
+
+        if not self.client.collection_exists(col_name):
+            return RetrievalResult(
+                trace_id=trace_id,
+                query=query_text,
+                retrieved_chunks=[],
+                latency_ms=0,
+                retriever_version="qdrant_hybrid_rrf_v1",
+            )
+
+        query_filter = self._build_filter(
+            user_id=user_id,
+            source=source,
+            document_ids=document_ids,
+            acl_groups=acl_groups,
+        )
+        qdrant_search_params = self._build_search_params(search_params)
+        pf_limit = prefetch_limit or max(top_k * 3, 30)
+        sparse_query = encode_sparse_bm25(query_text)
+
+        prefetch = [
+            models.Prefetch(
+                query=list(query_embedding),
+                using=DENSE_VECTOR_NAME,
+                filter=query_filter,
+                limit=pf_limit,
+                params=qdrant_search_params,
+            ),
+            models.Prefetch(
+                query=sparse_query,
+                using=SPARSE_VECTOR_NAME,
+                filter=query_filter,
+                limit=pf_limit,
+            ),
+        ]
+
+        response = self.client.query_points(
+            collection_name=col_name,
+            prefetch=prefetch,
+            query=models.FusionQuery(fusion=models.Fusion.RRF),
+            limit=top_k,
+            with_payload=True,
+        )
+
+        retrieved_chunks = self._points_to_retrieved_chunks(
+            response.points, user_id=user_id, mode="hybrid"
+        )
+        latency_ms = (time.perf_counter() - start_time) * 1000
+
+        emit_event(
+            "hybrid_retrieval.completed",
+            {
+                "trace_id": trace_id,
+                "latency_ms": latency_ms,
+                "retrieved_chunks": len(retrieved_chunks),
+                "user_id": user_id,
+                "backend": "qdrant",
+                "collection": col_name,
+            },
+        )
+
+        return RetrievalResult(
+            trace_id=trace_id,
+            query=query_text,
+            retrieved_chunks=retrieved_chunks,
+            latency_ms=latency_ms,
+            retriever_version="qdrant_hybrid_rrf_v1",
         )
 
     def delete_by_document(
