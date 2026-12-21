@@ -134,12 +134,14 @@ def run_pipeline(
 
         from pilotcore.retrieval.backends.qdrant_backend import UAP_ARCHIVE_COLLECTION
 
+        acl_groups_filter = (archive_filters or {}).get("acl_groups")
         result = retrieve(
             strategy=experiment_config.retrieval_method,
             query=search_text,
             user_id=None if (archive == "uap" or (archive_filters and archive_filters.get("workspace_id"))) else user_id,
             source=source,
             document_ids=document_ids,
+            acl_groups=acl_groups_filter,
             trace_id=trace.trace_id,
             trace=trace,
             top_k=top_k,

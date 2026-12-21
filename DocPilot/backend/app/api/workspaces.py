@@ -17,7 +17,11 @@ from DocPilot.backend.app.db.database import SessionLocal
 from DocPilot.backend.app.db.session import get_db
 from DocPilot.backend.app.models.document import Document
 from DocPilot.backend.app.models.user import User
-from DocPilot.backend.app.models.workspace import Workspace, WorkspaceMember
+from DocPilot.backend.app.models.workspace import (
+    Workspace,
+    WorkspaceAccessRequest,
+    WorkspaceMember,
+)
 from pilotcore.config import REDIS_URL
 from pilotcore.retrieval.backends import QdrantBackend, get_vector_backend
 from pilotcore.retrieval.embeddings import get_embeddings_batch
@@ -96,6 +100,17 @@ def _require_member(db: Session, workspace_id: int, user_id: int, admin_only: bo
 class CreateWorkspaceRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=80)
     mode: Literal["corpus", "normal"] = "corpus"
+    visibility: Literal["private", "public"] = "private"
+
+
+class RequestAccessPayload(BaseModel):
+    message: Optional[str] = None
+    requested_role: Literal["member", "admin"] = "member"
+
+
+class DecideRequestPayload(BaseModel):
+    decision: Literal["approved", "rejected"]
+    acl_groups: list[str] = Field(default_factory=lambda: ["all", "member"])
 
 
 class AddMemberRequest(BaseModel):
@@ -141,6 +156,7 @@ def list_workspaces(
                 "name": ws.name,
                 "slug": ws.slug,
                 "mode": ws.mode,
+                "visibility": getattr(ws, "visibility", "private"),
                 "role": mem.role,
                 "acl_groups": json.loads(mem.acl_groups_json or "[]"),
                 "doc_count": doc_count,
@@ -168,6 +184,7 @@ def create_workspace(
             slug=slug,
             owner_id=current_user.id,
             mode=request.mode,
+            visibility=request.visibility,
             qdrant_collection="pilotmaster_default",
             doc_limit=None if request.mode == "corpus" else 10,
         )
@@ -189,9 +206,223 @@ def create_workspace(
         "name": ws.name,
         "slug": ws.slug,
         "mode": ws.mode,
+        "visibility": ws.visibility,
         "role": "admin",
         "doc_limit": ws.doc_limit,
     }
+
+
+@router.get("/discover")
+def discover_workspaces(
+    include_private: bool = True,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """List public workspaces (and optionally private org workspaces) with membership status."""
+    query = db.query(Workspace)
+    if not include_private:
+        query = query.filter(Workspace.visibility == "public")
+    all_ws = query.order_by(Workspace.id.desc()).limit(50).all()
+
+    my_memberships = {
+        m.workspace_id: m.role
+        for m in db.query(WorkspaceMember)
+        .filter(WorkspaceMember.user_id == current_user.id)
+        .all()
+    }
+    my_requests = {
+        r.workspace_id: r.status
+        for r in db.query(WorkspaceAccessRequest)
+        .filter(WorkspaceAccessRequest.user_id == current_user.id)
+        .all()
+    }
+
+    return [
+        {
+            "id": ws.id,
+            "name": ws.name,
+            "slug": ws.slug,
+            "mode": ws.mode,
+            "visibility": getattr(ws, "visibility", "private"),
+            "membership_status": (
+                "member"
+                if ws.id in my_memberships
+                else my_requests.get(ws.id, "none")
+            ),
+            "role": my_memberships.get(ws.id),
+        }
+        for ws in all_ws
+    ]
+
+
+@router.post("/{workspace_id}/follow")
+def follow_public_workspace(
+    workspace_id: int,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """1-click join/follow for public workspaces."""
+    ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace not found.")
+    if getattr(ws, "visibility", "private") != "public":
+        raise HTTPException(status_code=403, detail="Private workspace requires an access request.")
+
+    with acquire_workspace_lock(f"ws_member:{workspace_id}:{current_user.id}"):
+        existing = (
+            db.query(WorkspaceMember)
+            .filter(
+                WorkspaceMember.workspace_id == workspace_id,
+                WorkspaceMember.user_id == current_user.id,
+            )
+            .first()
+        )
+        if not existing:
+            existing = WorkspaceMember(
+                workspace_id=workspace_id,
+                user_id=current_user.id,
+                role="member",
+                acl_groups_json=json.dumps(["all", "follower"]),
+            )
+            db.add(existing)
+            db.commit()
+
+    return {"status": "joined", "workspace_id": workspace_id, "role": existing.role}
+
+
+@router.post("/{workspace_id}/request-access")
+def request_workspace_access(
+    workspace_id: int,
+    payload: RequestAccessPayload,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Request access to a private workspace (or auto-join if public)."""
+    ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace not found.")
+
+    if getattr(ws, "visibility", "private") == "public":
+        return follow_public_workspace(workspace_id, current_user=current_user, db=db)
+
+    existing_mem = (
+        db.query(WorkspaceMember)
+        .filter(
+            WorkspaceMember.workspace_id == workspace_id,
+            WorkspaceMember.user_id == current_user.id,
+        )
+        .first()
+    )
+    if existing_mem:
+        return {"status": "already_member", "workspace_id": workspace_id, "role": existing_mem.role}
+
+    with acquire_workspace_lock(f"ws_req:{workspace_id}:{current_user.id}"):
+        req = (
+            db.query(WorkspaceAccessRequest)
+            .filter(
+                WorkspaceAccessRequest.workspace_id == workspace_id,
+                WorkspaceAccessRequest.user_id == current_user.id,
+            )
+            .first()
+        )
+        if req:
+            req.status = "pending"
+            req.requested_role = payload.requested_role
+            req.message = payload.message
+        else:
+            req = WorkspaceAccessRequest(
+                workspace_id=workspace_id,
+                user_id=current_user.id,
+                requested_role=payload.requested_role,
+                status="pending",
+                message=payload.message,
+            )
+            db.add(req)
+        db.commit()
+        db.refresh(req)
+
+    return {"status": "pending", "request_id": req.id, "workspace_id": workspace_id}
+
+
+@router.get("/{workspace_id}/requests")
+def list_access_requests(
+    workspace_id: int,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Corpus Admin lists pending access requests for this workspace."""
+    _require_member(db, workspace_id, current_user.id, admin_only=True)
+    rows = (
+        db.query(WorkspaceAccessRequest, User)
+        .join(User, User.id == WorkspaceAccessRequest.user_id)
+        .filter(
+            WorkspaceAccessRequest.workspace_id == workspace_id,
+            WorkspaceAccessRequest.status == "pending",
+        )
+        .order_by(WorkspaceAccessRequest.id.asc())
+        .all()
+    )
+    return [
+        {
+            "request_id": req.id,
+            "user_id": u.id,
+            "username": u.username,
+            "email": u.email,
+            "requested_role": req.requested_role,
+            "message": req.message,
+            "status": req.status,
+        }
+        for req, u in rows
+    ]
+
+
+@router.post("/{workspace_id}/requests/{request_id}/decide")
+def decide_access_request(
+    workspace_id: int,
+    request_id: int,
+    payload: DecideRequestPayload,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Corpus Admin approves or rejects a pending access request."""
+    _require_member(db, workspace_id, current_user.id, admin_only=True)
+
+    with acquire_workspace_lock(f"ws_decide:{workspace_id}:{request_id}"):
+        req = (
+            db.query(WorkspaceAccessRequest)
+            .filter(
+                WorkspaceAccessRequest.id == request_id,
+                WorkspaceAccessRequest.workspace_id == workspace_id,
+            )
+            .first()
+        )
+        if not req:
+            raise HTTPException(status_code=404, detail="Access request not found.")
+
+        req.status = payload.decision
+        if payload.decision == "approved":
+            mem = (
+                db.query(WorkspaceMember)
+                .filter(
+                    WorkspaceMember.workspace_id == workspace_id,
+                    WorkspaceMember.user_id == req.user_id,
+                )
+                .first()
+            )
+            if not mem:
+                mem = WorkspaceMember(
+                    workspace_id=workspace_id,
+                    user_id=req.user_id,
+                    role=req.requested_role,
+                    acl_groups_json=json.dumps(payload.acl_groups),
+                )
+                db.add(mem)
+            else:
+                mem.role = req.requested_role
+                mem.acl_groups_json = json.dumps(payload.acl_groups)
+        db.commit()
+
+    return {"request_id": request_id, "status": req.status}
 
 
 @router.get("/users/search")

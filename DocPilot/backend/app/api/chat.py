@@ -91,7 +91,9 @@ def ask(
 
     db.commit()
 
+    workspace_acl_groups: list[str] | None = None
     if query.workspace_id is not None:
+        import json as _json
         from DocPilot.backend.app.models.workspace import WorkspaceMember
 
         mem = (
@@ -104,6 +106,9 @@ def ask(
         )
         if not mem:
             raise HTTPException(status_code=403, detail="Not a member of this workspace.")
+        parsed_acls = _json.loads(mem.acl_groups_json or "[]")
+        if parsed_acls and "all" not in parsed_acls:
+            workspace_acl_groups = parsed_acls
 
     try:
         rag_response = ask_question(
@@ -122,7 +127,11 @@ def ask(
             synthesis_mode=query.synthesis_mode,
             archive=query.archive,
             archive_filters=(
-                {**(query.archive_filters or {}), "workspace_id": str(query.workspace_id)}
+                {
+                    **(query.archive_filters or {}),
+                    "workspace_id": str(query.workspace_id),
+                    **({"acl_groups": workspace_acl_groups} if workspace_acl_groups else {}),
+                }
                 if query.workspace_id is not None
                 else query.archive_filters
             ),

@@ -10,12 +10,15 @@ export default function CorpusAdminModal({
   onWorkspacesUpdated,
   onDocumentsRefresh,
 }) {
-  const [tab, setTab] = useState("datasets"); // "datasets" | "members" | "create"
+  const [tab, setTab] = useState("datasets"); // "datasets" | "members" | "discover" | "create"
   const [newWsName, setNewWsName] = useState("");
+  const [newWsVisibility, setNewWsVisibility] = useState("private");
   const [creatingWs, setCreatingWs] = useState(false);
 
-  // Members state
+  // Members & requests state
   const [members, setMembers] = useState([]);
+  const [pendingRequests, setPendingRequests] = useState([]);
+  const [discoverList, setDiscoverList] = useState([]);
   const [userQuery, setUserQuery] = useState("");
   const [userResults, setUserResults] = useState([]);
   const [inviteRole, setInviteRole] = useState("member");
@@ -30,13 +33,29 @@ export default function CorpusAdminModal({
   const [statusMsg, setStatusMsg] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const loadDiscover = async () => {
+    try {
+      const rows = await apiRequest("/workspaces/discover");
+      if (Array.isArray(rows)) setDiscoverList(rows);
+    } catch {
+      // ignore
+    }
+  };
+
   useEffect(() => {
-    if (!open || !activeWorkspace) return;
+    if (!open) return;
+    loadDiscover();
+    if (!activeWorkspace) return;
     apiRequest(`/workspaces/${activeWorkspace.id}/members`)
       .then((data) => {
         if (Array.isArray(data)) setMembers(data);
       })
       .catch(() => {});
+    apiRequest(`/workspaces/${activeWorkspace.id}/requests`)
+      .then((data) => {
+        if (Array.isArray(data)) setPendingRequests(data);
+      })
+      .catch(() => setPendingRequests([]));
   }, [open, activeWorkspace]);
 
   if (!open) return null;
@@ -50,6 +69,7 @@ export default function CorpusAdminModal({
       const created = await apiRequest("/workspaces/", "POST", {
         name: newWsName.trim(),
         mode: "corpus",
+        visibility: newWsVisibility,
       });
       if (created?.id) {
         setNewWsName("");
@@ -92,6 +112,48 @@ export default function CorpusAdminModal({
       setStatusMsg("Workspace member updated.");
     } catch (err) {
       setStatusMsg(err.message || "Only Corpus Admins can add members.");
+    }
+  };
+
+  const handleFollowWorkspace = async (ws) => {
+    setStatusMsg("");
+    try {
+      await apiRequest(`/workspaces/${ws.id}/follow`, "POST");
+      setStatusMsg(`Joined public workspace "${ws.name}".`);
+      await loadDiscover();
+      await onWorkspacesUpdated?.(ws);
+    } catch (err) {
+      setStatusMsg(err.message || "Could not follow workspace.");
+    }
+  };
+
+  const handleRequestAccess = async (ws) => {
+    setStatusMsg("");
+    try {
+      await apiRequest(`/workspaces/${ws.id}/request-access`, "POST", {
+        requested_role: "member",
+      });
+      setStatusMsg(`Access request sent for "${ws.name}".`);
+      await loadDiscover();
+    } catch (err) {
+      setStatusMsg(err.message || "Could not send request.");
+    }
+  };
+
+  const handleDecideRequest = async (reqId, decision) => {
+    if (!activeWorkspace) return;
+    setStatusMsg("");
+    try {
+      await apiRequest(`/workspaces/${activeWorkspace.id}/requests/${reqId}/decide`, "POST", {
+        decision,
+        acl_groups: ["all", "member"],
+      });
+      setPendingRequests((prev) => prev.filter((r) => r.request_id !== reqId));
+      const updated = await apiRequest(`/workspaces/${activeWorkspace.id}/members`);
+      if (Array.isArray(updated)) setMembers(updated);
+      setStatusMsg(`Request ${decision}.`);
+    } catch (err) {
+      setStatusMsg(err.message || "Action failed.");
     }
   };
 
@@ -222,7 +284,8 @@ export default function CorpusAdminModal({
         <div style={{ display: "flex", gap: "8px", marginBottom: "16px" }}>
           {[
             { id: "datasets", label: "Connect Dataset" },
-            { id: "members", label: "Members & ACLs" },
+            { id: "members", label: `Members & ACLs${pendingRequests.length ? ` (${pendingRequests.length})` : ""}` },
+            { id: "discover", label: "Discover" },
             { id: "create", label: "+ New Workspace" },
           ].map((t) => (
             <button
@@ -377,6 +440,37 @@ export default function CorpusAdminModal({
               </div>
             )}
 
+            {pendingRequests.length > 0 && (
+              <div style={{ marginTop: "8px", padding: "10px", background: "rgba(245,158,11,0.08)", border: "1px solid rgba(245,158,11,0.28)", borderRadius: "8px" }}>
+                <div style={{ fontSize: "12px", fontWeight: 700, color: "#fbbf24", marginBottom: "6px" }}>
+                  Pending Access Requests ({pendingRequests.length})
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                  {pendingRequests.map((r) => (
+                    <div key={r.request_id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "12px" }}>
+                      <span>{r.username} ({r.email})</span>
+                      <div style={{ display: "flex", gap: "6px" }}>
+                        <button
+                          type="button"
+                          onClick={() => handleDecideRequest(r.request_id, "approved")}
+                          style={{ padding: "4px 8px", borderRadius: "6px", background: "#10b981", color: "#fff", border: "none", cursor: "pointer", fontSize: "11px", fontWeight: 600 }}
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDecideRequest(r.request_id, "rejected")}
+                          style={{ padding: "4px 8px", borderRadius: "6px", background: "#ef4444", color: "#fff", border: "none", cursor: "pointer", fontSize: "11px", fontWeight: 600 }}
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div style={{ fontSize: "12px", fontWeight: 600, marginTop: "6px" }}>Current Members ({members.length})</div>
             <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
               {members.map((m) => (
@@ -386,6 +480,57 @@ export default function CorpusAdminModal({
                 </div>
               ))}
             </div>
+          </div>
+        )}
+
+        {tab === "discover" && (
+          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+            {discoverList.length === 0 ? (
+              <div style={{ fontSize: "12px", color: "#94a3b8", padding: "12px", textAlign: "center" }}>
+                No workspaces available yet.
+              </div>
+            ) : (
+              discoverList.map((ws) => (
+                <div key={ws.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 12px", background: "#1e293b", borderRadius: "8px", fontSize: "12px" }}>
+                  <div>
+                    <div style={{ fontWeight: 600 }}>
+                      {ws.name}{" "}
+                      <span style={{ fontSize: "10px", padding: "2px 6px", borderRadius: "6px", background: ws.visibility === "public" ? "rgba(16,185,129,0.2)" : "rgba(148,163,184,0.2)", color: ws.visibility === "public" ? "#6ee7b7" : "#cbd5e1" }}>
+                        {ws.visibility.toUpperCase()}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: "11px", color: "#94a3b8" }}>{ws.slug}</div>
+                  </div>
+                  {ws.membership_status === "member" ? (
+                    <button
+                      type="button"
+                      onClick={() => onSelectWorkspace?.(ws)}
+                      style={{ padding: "5px 10px", borderRadius: "6px", background: "rgba(59,130,246,0.22)", color: "#93c5fd", border: "none", cursor: "pointer", fontSize: "11px", fontWeight: 600 }}
+                    >
+                      Joined ({ws.role})
+                    </button>
+                  ) : ws.membership_status === "pending" ? (
+                    <span style={{ fontSize: "11px", color: "#fbbf24", fontWeight: 600 }}>Pending Approval</span>
+                  ) : ws.visibility === "public" ? (
+                    <button
+                      type="button"
+                      onClick={() => handleFollowWorkspace(ws)}
+                      style={{ padding: "5px 10px", borderRadius: "6px", background: "#10b981", color: "#fff", border: "none", cursor: "pointer", fontSize: "11px", fontWeight: 600 }}
+                    >
+                      + Follow
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleRequestAccess(ws)}
+                      style={{ padding: "5px 10px", borderRadius: "6px", background: "#2563eb", color: "#fff", border: "none", cursor: "pointer", fontSize: "11px", fontWeight: 600 }}
+                    >
+                      Request Access
+                    </button>
+                  )}
+                </div>
+              ))
+            )}
           </div>
         )}
 
@@ -400,6 +545,15 @@ export default function CorpusAdminModal({
               placeholder="e.g. Acme Legal & Financial Corpus"
               style={{ padding: "8px", borderRadius: "8px", background: "#1e293b", color: "#fff", border: "1px solid rgba(255,255,255,0.12)" }}
             />
+            <label style={{ fontSize: "12px", color: "#94a3b8" }}>Visibility</label>
+            <select
+              value={newWsVisibility}
+              onChange={(e) => setNewWsVisibility(e.target.value)}
+              style={{ padding: "8px", borderRadius: "8px", background: "#1e293b", color: "#fff", border: "1px solid rgba(255,255,255,0.12)" }}
+            >
+              <option value="private">Private (Requires Admin Approval / Invite)</option>
+              <option value="public">Public (Anyone Can Follow &amp; Query)</option>
+            </select>
             <button
               type="submit"
               disabled={creatingWs}

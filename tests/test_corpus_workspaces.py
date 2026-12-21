@@ -86,6 +86,90 @@ class TestCorpusWorkspaces(unittest.TestCase):
         self.assertEqual(len(res.retrieved_chunks), 1)
         self.assertEqual(res.retrieved_chunks[0].chunk.document_id, "doc_org_1")
 
+    def test_public_follow_and_private_request_access_lifecycle(self):
+        from types import SimpleNamespace
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from DocPilot.backend.app.db.database import Base
+        from DocPilot.backend.app.models.user import User
+        from DocPilot.backend.app.api.workspaces import (
+            CreateWorkspaceRequest,
+            DecideRequestPayload,
+            RequestAccessPayload,
+            create_workspace,
+            decide_access_request,
+            discover_workspaces,
+            follow_public_workspace,
+            list_access_requests,
+            request_workspace_access,
+        )
+
+        eng = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(bind=eng)
+        Session = sessionmaker(bind=eng)
+        db = Session()
+
+        admin = User(username="admin1", email="admin1@test.com", hashed_password="x", plan="pro")
+        alice = User(username="alice", email="alice@test.com", hashed_password="x", plan="free")
+        db.add_all([admin, alice])
+        db.commit()
+        db.refresh(admin)
+        db.refresh(alice)
+
+        ws_pub = create_workspace(
+            CreateWorkspaceRequest(name="Public Research", mode="corpus", visibility="public"),
+            current_user=SimpleNamespace(id=admin.id),
+            db=db,
+        )
+        ws_priv = create_workspace(
+            CreateWorkspaceRequest(name="Private Finance", mode="corpus", visibility="private"),
+            current_user=SimpleNamespace(id=admin.id),
+            db=db,
+        )
+
+        # Alice can follow public workspace immediately
+        follow_res = follow_public_workspace(
+            ws_pub["id"], current_user=SimpleNamespace(id=alice.id), db=db
+        )
+        self.assertEqual(follow_res["status"], "joined")
+
+        # Alice cannot directly follow private workspace
+        with self.assertRaises(HTTPException) as ctx:
+            follow_public_workspace(
+                ws_priv["id"], current_user=SimpleNamespace(id=alice.id), db=db
+            )
+        self.assertEqual(ctx.exception.status_code, 403)
+
+        # Alice requests access to private workspace -> admin approves
+        req_res = request_workspace_access(
+            ws_priv["id"],
+            RequestAccessPayload(message="Need FY26 access", requested_role="member"),
+            current_user=SimpleNamespace(id=alice.id),
+            db=db,
+        )
+        self.assertEqual(req_res["status"], "pending")
+
+        pending = list_access_requests(
+            ws_priv["id"], current_user=SimpleNamespace(id=admin.id), db=db
+        )
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["username"], "alice")
+
+        dec = decide_access_request(
+            ws_priv["id"],
+            pending[0]["request_id"],
+            DecideRequestPayload(decision="approved", acl_groups=["finance"]),
+            current_user=SimpleNamespace(id=admin.id),
+            db=db,
+        )
+        self.assertEqual(dec["status"], "approved")
+
+        disc = discover_workspaces(current_user=SimpleNamespace(id=alice.id), db=db)
+        statuses = {d["id"]: d["membership_status"] for d in disc}
+        self.assertEqual(statuses[ws_pub["id"]], "member")
+        self.assertEqual(statuses[ws_priv["id"]], "member")
+        db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

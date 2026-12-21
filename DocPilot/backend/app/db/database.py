@@ -31,6 +31,7 @@ try:
         conn.execute(text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS chunks_json TEXT;"))
         conn.execute(text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS workspace_id INTEGER;"))
         conn.execute(text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS content_hash TEXT;"))
+        conn.execute(text("ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS visibility TEXT DEFAULT 'private';"))
         conn.commit()
 except Exception as e:
     print(f"Migration note: {e}")
