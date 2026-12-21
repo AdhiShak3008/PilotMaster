@@ -31,6 +31,10 @@ def run_pipeline(
     model_name=None,
     experiment_config=None,
     chat_history=None,
+    archive: str | None = None,
+    archive_filters: dict | None = None,
+    top_k: int = 7,
+    backend=None,
 ):
     print("PIPELINE document_ids =", document_ids)
     if experiment_config is None:
@@ -46,6 +50,7 @@ def run_pipeline(
         user_query=query,
     )
     trace.chat_history = chat_history
+    trace.archive = archive
 
     # ─────────────────────────────────────────────────────────────
     # Search Long-Term Episodic Vector Memory (if user_id provided)
@@ -127,15 +132,21 @@ def run_pipeline(
         if transform_state.hypothetical_document and query_variant == transform_state.current_query:
             search_text = transform_state.hypothetical_document
 
+        from pilotcore.retrieval.backends.qdrant_backend import UAP_ARCHIVE_COLLECTION
+
         result = retrieve(
             strategy=experiment_config.retrieval_method,
             query=search_text,
-            user_id=user_id,
+            user_id=None if archive == "uap" else user_id,
             source=source,
             document_ids=document_ids,
             trace_id=trace.trace_id,
             trace=trace,
+            top_k=top_k,
             experiment_config=experiment_config,
+            collection_name=UAP_ARCHIVE_COLLECTION if archive == "uap" else None,
+            extra_filters=archive_filters,
+            backend=backend,
         )
 
         if result:

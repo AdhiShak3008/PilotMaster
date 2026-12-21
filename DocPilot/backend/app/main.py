@@ -9,6 +9,7 @@ from DocPilot.backend.app.api import (
     billing,
     models,
     benchmark,
+    investigative,
 )
 
 from DocPilot.backend.app.db.database import (
@@ -37,6 +38,7 @@ app.include_router(auth.router, prefix="/auth")
 app.include_router(billing.router, prefix="/billing")
 app.include_router(history.router, prefix="/history")
 app.include_router(models.router, prefix="/models", tags=["models"])
+app.include_router(investigative.router, prefix="/investigative", tags=["investigative"])
 """app.include_router(
     benchmark.router,
     prefix="/benchmark",

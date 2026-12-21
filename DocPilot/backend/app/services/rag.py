@@ -23,6 +23,8 @@ def ask_question(
     embedding_model=None,
     chat_history=None,
     synthesis_mode=False,
+    archive=None,
+    archive_filters=None,
 ):
     print("RAG document_ids =", document_ids)
     print("\n===== FRONTEND VALUES =====")
@@ -80,6 +82,8 @@ def ask_question(
         model_name=model_name,
         experiment_config=config,
         chat_history=chat_history,
+        archive=archive,
+        archive_filters=archive_filters,
     )
 
     retrieved = (

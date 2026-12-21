@@ -26,6 +26,17 @@ from pilotcore.tracing.telemetry import emit_event
 
 DENSE_VECTOR_NAME = "dense"
 SPARSE_VECTOR_NAME = "sparse"
+UAP_ARCHIVE_COLLECTION = "docpilot_uap_archive"
+UAP_ARCHIVE_INDEX_CONFIG = IndexConfig(
+    dimension=768,
+    shard_number=4,
+    on_disk=True,
+    hnsw_on_disk=True,
+    memmap_threshold_kb=20000,
+    quantization="bq",
+    oversampling=4.0,
+    rescore=True,
+)
 _POINT_NAMESPACE = uuid.UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
 
 
@@ -181,12 +192,18 @@ class QdrantBackend(VectorStoreBackend):
                 on_disk_payload=True,
             )
 
-            # Create payload indexes for HNSW-aware multi-tenant ACL pre-filtering
+            # Create payload indexes for HNSW-aware multi-tenant ACL & archive pre-filtering
             for field_name, schema in [
                 ("user_id", models.KeywordIndexParams(type="keyword", is_tenant=True)),
                 ("document_id", models.PayloadSchemaType.KEYWORD),
                 ("source", models.PayloadSchemaType.KEYWORD),
                 ("acl_groups", models.PayloadSchemaType.KEYWORD),
+                ("source_corpus", models.PayloadSchemaType.KEYWORD),
+                ("agency", models.PayloadSchemaType.KEYWORD),
+                ("filename", models.PayloadSchemaType.KEYWORD),
+                ("country", models.PayloadSchemaType.KEYWORD),
+                ("state", models.PayloadSchemaType.KEYWORD),
+                ("year", models.PayloadSchemaType.INTEGER),
             ]:
                 try:
                     self.client.create_payload_index(
@@ -199,6 +216,21 @@ class QdrantBackend(VectorStoreBackend):
                     pass
 
         self._initialized_collections.add(collection_name)
+
+    def set_indexing_threshold(self, collection_name: str, threshold_kb: int) -> None:
+        """Pause (0) or restore HNSW indexing threshold during bulk archive ingestion."""
+        if not self.client.collection_exists(collection_name):
+            return
+        try:
+            self.client.update_collection(
+                collection_name=collection_name,
+                optimizers_config=models.OptimizersConfigDiff(
+                    indexing_threshold=threshold_kb,
+                ),
+            )
+        except Exception:
+            # In-memory test clients may not support update_collection
+            pass
 
     def upsert_chunks(
         self,
@@ -235,6 +267,16 @@ class QdrantBackend(VectorStoreBackend):
                 "acl_groups": [str(g) for g in acl_groups],
                 "metadata": metadata,
             }
+            for key in ("source_corpus", "agency", "filename", "country", "state"):
+                val = chunk.get(key) if chunk.get(key) is not None else metadata.get(key)
+                if val is not None:
+                    payload[key] = str(val)
+            year_val = chunk.get("year") if chunk.get("year") is not None else metadata.get("year")
+            if year_val is not None:
+                try:
+                    payload["year"] = int(year_val)
+                except (TypeError, ValueError):
+                    pass
             points.append(
                 models.PointStruct(
                     id=point_id,
@@ -261,6 +303,7 @@ class QdrantBackend(VectorStoreBackend):
         source: Optional[str] = None,
         document_ids: Optional[list[Any]] = None,
         acl_groups: Optional[list[str]] = None,
+        extra_filters: Optional[dict[str, Any]] = None,
     ) -> Optional[models.Filter]:
         must: list[models.Condition] = []
 
@@ -298,6 +341,29 @@ class QdrantBackend(VectorStoreBackend):
                     match=models.MatchAny(any=[str(g) for g in acl_groups]),
                 )
             )
+
+        if extra_filters:
+            for key in ("source_corpus", "agency", "filename", "country", "state"):
+                val = extra_filters.get(key)
+                if val:
+                    must.append(
+                        models.FieldCondition(
+                            key=key,
+                            match=models.MatchValue(value=str(val)),
+                        )
+                    )
+            year_min = extra_filters.get("year_min")
+            year_max = extra_filters.get("year_max")
+            if year_min is not None or year_max is not None:
+                must.append(
+                    models.FieldCondition(
+                        key="year",
+                        range=models.Range(
+                            gte=int(year_min) if year_min is not None else None,
+                            lte=int(year_max) if year_max is not None else None,
+                        ),
+                    )
+                )
 
         return models.Filter(must=must) if must else None
 
@@ -340,6 +406,11 @@ class QdrantBackend(VectorStoreBackend):
             doc_id = str(payload.get("document_id", ""))
             score = float(point.score) if point.score is not None else 0.0
 
+            meta = dict(payload.get("metadata") or {})
+            for key in ("source_corpus", "agency", "filename", "country", "state", "year", "page"):
+                if payload.get(key) is not None and key not in meta:
+                    meta[key] = payload[key]
+
             kwargs: dict[str, Any] = {
                 "chunk": Chunk(
                     chunk_id=str(payload.get("chunk_id", point.id)),
@@ -348,7 +419,7 @@ class QdrantBackend(VectorStoreBackend):
                     text=payload.get("text", ""),
                     source=payload.get("source"),
                     page_number=payload.get("page"),
-                    metadata=payload.get("metadata", {}),
+                    metadata=meta,
                 ),
                 "score": score,
             }
@@ -379,6 +450,7 @@ class QdrantBackend(VectorStoreBackend):
         embedding_model: Optional[str] = None,
         collection_name: Optional[str] = None,
         search_params: Optional[dict[str, Any]] = None,
+        extra_filters: Optional[dict[str, Any]] = None,
     ) -> RetrievalResult:
         trace_id = trace_id or "default_trace"
         start_time = time.perf_counter()
@@ -398,6 +470,7 @@ class QdrantBackend(VectorStoreBackend):
             source=source,
             document_ids=document_ids,
             acl_groups=acl_groups,
+            extra_filters=extra_filters,
         )
         qdrant_search_params = self._build_search_params(search_params)
 
@@ -447,6 +520,7 @@ class QdrantBackend(VectorStoreBackend):
         top_k: int = 10,
         embedding_model: Optional[str] = None,
         collection_name: Optional[str] = None,
+        extra_filters: Optional[dict[str, Any]] = None,
     ) -> RetrievalResult:
         """Lexical sparse-vector search in Qdrant (replaces in-memory bm25.pkl)."""
         trace_id = trace_id or "default_trace"
@@ -467,6 +541,7 @@ class QdrantBackend(VectorStoreBackend):
             source=source,
             document_ids=document_ids,
             acl_groups=acl_groups,
+            extra_filters=extra_filters,
         )
         sparse_query = encode_sparse_bm25(query_text)
         response = self.client.query_points(
@@ -517,6 +592,7 @@ class QdrantBackend(VectorStoreBackend):
         embedding_model: Optional[str] = None,
         collection_name: Optional[str] = None,
         search_params: Optional[dict[str, Any]] = None,
+        extra_filters: Optional[dict[str, Any]] = None,
     ) -> RetrievalResult:
         """Native Qdrant hybrid retrieval using Prefetch (dense + sparse) and Fusion.RRF."""
         trace_id = trace_id or "default_trace"
@@ -537,6 +613,7 @@ class QdrantBackend(VectorStoreBackend):
             source=source,
             document_ids=document_ids,
             acl_groups=acl_groups,
+            extra_filters=extra_filters,
         )
         qdrant_search_params = self._build_search_params(search_params)
         pf_limit = prefetch_limit or max(top_k * 3, 30)

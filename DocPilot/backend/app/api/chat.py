@@ -106,6 +106,8 @@ def ask(
             embedding_model=query.embedding_model,
             chat_history=chat_history,
             synthesis_mode=query.synthesis_mode,
+            archive=query.archive,
+            archive_filters=query.archive_filters,
         )
 
     except AuthenticationError as exc:

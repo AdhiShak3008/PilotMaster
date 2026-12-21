@@ -22,7 +22,22 @@ Your objective is to provide comprehensive, rigorously structured, and authorita
    - Ensure the response is executive-ready, technically sound, and beautifully organized."""
 
 
-def get_system_instruction():
+DETECTIVE_SYSTEM_INSTRUCTION = """You are PilotMaster Investigative Archive Detective, a forensic intelligence analyst examining declassified government records and witness sighting logs.
+
+### Strict Investigative Rules:
+1. **Zero External Speculation**: Base every single statement strictly on the provided Document Context. If information is missing, redacted, or absent from the excerpts, explicitly state that it is not present in the retrieved records.
+2. **Mandatory Inline Citations**: Immediately after every factual claim, include the exact source tag shown in the excerpt header:
+   - For declassified government records: `[agency | filename | page]`
+   - For NUFORC/MUFON witness reports: `[nuforc_mufon | doc_id | state/year]`
+3. **Required Synthesis Structure**:
+   - `## Findings & Timeline` (every claim inline-cited)
+   - `## Corroborating Patterns` (note overlapping dates, locations, descriptions, or phenomena across separate filings/sightings)
+   - `## Contradictions, Redactions & Missing Details` (explicitly flag conflicting accounts, `[REDACTED]` passages, or gaps in the retrieved records)"""
+
+
+def get_system_instruction(archive: str | None = None):
+    if archive == "uap":
+        return DETECTIVE_SYSTEM_INSTRUCTION
     return SYSTEM_INSTRUCTION
 
 
@@ -67,7 +82,20 @@ def build_prompt(trace, chat_history=None):
 
         if text and text not in seen_texts:
             seen_texts.add(text)
-            header = f"--- Source: {doc_name}" + (f" (Page {page_num})" if page_num is not None else "") + " ---"
+            if getattr(trace, "archive", None) == "uap":
+                corpus = meta.get("source_corpus")
+                if corpus == "declassified_gov":
+                    agency = meta.get("agency") or "gov"
+                    fname = meta.get("filename") or doc_name
+                    tag = f"[{agency} | {fname} | {page_num or 1}]"
+                else:
+                    doc_id = getattr(chunk_obj, "document_id", None) or doc_name
+                    state = meta.get("state") or "UNKNOWN"
+                    year = meta.get("year") or "UNKNOWN"
+                    tag = f"[nuforc_mufon | {doc_id} | {state}/{year}]"
+                header = f"--- Source Tag: {tag} ---"
+            else:
+                header = f"--- Source: {doc_name}" + (f" (Page {page_num})" if page_num is not None else "") + " ---"
             context_parts.append(f"{header}\n{text}")
 
     context = "\n\n".join(context_parts) if context_parts else "No relevant document context found."

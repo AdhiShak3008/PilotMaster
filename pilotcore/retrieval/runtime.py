@@ -169,6 +169,8 @@ def retrieve(
         top_k = kwargs.pop("top_k", 7)
         document_ids = kwargs.pop("document_ids", None)
         acl_groups = kwargs.pop("acl_groups", None)
+        collection_name = kwargs.pop("collection_name", None)
+        extra_filters = kwargs.pop("extra_filters", None)
         embedding_model = getattr(experiment_config, "embedding_model", None)
         active_backend = kwargs.pop("backend", None) or get_vector_backend()
 
@@ -186,6 +188,8 @@ def retrieve(
                 acl_groups=acl_groups,
                 top_k=fetch_k,
                 embedding_model=embedding_model,
+                collection_name=collection_name,
+                extra_filters=extra_filters,
             )
             result.retrieved_chunks = apply_post_processing(
                 chunks=result.retrieved_chunks,

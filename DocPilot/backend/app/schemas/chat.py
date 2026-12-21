@@ -23,3 +23,5 @@ class ChatRequest(BaseModel):
     chunker: str | None = None
     embedding_model: str | None = None
     synthesis_mode: bool = False
+    archive: str | None = None
+    archive_filters: dict | None = None

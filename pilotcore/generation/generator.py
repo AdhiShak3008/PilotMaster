@@ -17,7 +17,7 @@ def generate_response(
     if selected_model not in SUPPORTED_MODELS:
         selected_model = GROQ_MODEL
 
-    system_instruction = get_system_instruction()
+    system_instruction = get_system_instruction(archive=getattr(trace, "archive", None))
     user_prompt = build_prompt(trace)
 
     print(f"\n===== FINAL PROMPT SENT TO LLM ({selected_model}) =====")
