@@ -61,3 +61,5 @@ coverage/
 hf_home/
 .cache/
 PilotMaster_ZIP/
+qdrant_bin/
+qdrant_bin/storage/

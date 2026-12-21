@@ -198,6 +198,7 @@ class QdrantBackend(VectorStoreBackend):
                 ("document_id", models.PayloadSchemaType.KEYWORD),
                 ("source", models.PayloadSchemaType.KEYWORD),
                 ("acl_groups", models.PayloadSchemaType.KEYWORD),
+                ("workspace_id", models.PayloadSchemaType.KEYWORD),
                 ("source_corpus", models.PayloadSchemaType.KEYWORD),
                 ("agency", models.PayloadSchemaType.KEYWORD),
                 ("filename", models.PayloadSchemaType.KEYWORD),
@@ -267,7 +268,7 @@ class QdrantBackend(VectorStoreBackend):
                 "acl_groups": [str(g) for g in acl_groups],
                 "metadata": metadata,
             }
-            for key in ("source_corpus", "agency", "filename", "country", "state"):
+            for key in ("workspace_id", "source_corpus", "agency", "filename", "country", "state"):
                 val = chunk.get(key) if chunk.get(key) is not None else metadata.get(key)
                 if val is not None:
                     payload[key] = str(val)
@@ -343,7 +344,7 @@ class QdrantBackend(VectorStoreBackend):
             )
 
         if extra_filters:
-            for key in ("source_corpus", "agency", "filename", "country", "state"):
+            for key in ("workspace_id", "source_corpus", "agency", "filename", "country", "state"):
                 val = extra_filters.get(key)
                 if val:
                     must.append(

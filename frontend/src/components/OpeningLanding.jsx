@@ -57,6 +57,7 @@ const ARCHITECTURE_DESCRIPTIONS = {
 
 export default function OpeningLanding({ onLogin, initialMode = "login" }) {
   const [authMode, setAuthMode] = useState(initialMode); // "login" | "signup" | "forgot"
+  const [demoPersona, setDemoPersona] = useState("normal"); // "normal" | "member" | "admin"
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [username, setUsername] = useState("");
@@ -102,8 +103,8 @@ export default function OpeningLanding({ onLogin, initialMode = "login" }) {
     setLoadingSubtext("Provisioning sample knowledge base & live AI models");
     setLoading(true);
     try {
-      // Fast single-round-trip sandbox login
-      let data = await apiRequest("/auth/demo", "POST");
+      // Fast single-round-trip sandbox login with selected 3-path persona
+      let data = await apiRequest(`/auth/demo?persona=${encodeURIComponent(demoPersona)}`, "POST");
       if (!data || !data.access_token) {
         data = await loginRequest("demo@pilotmaster.ai", "demo12345");
         if (!data || !data.access_token) {
@@ -118,6 +119,12 @@ export default function OpeningLanding({ onLogin, initialMode = "login" }) {
 
       if (data && data.access_token) {
         localStorage.setItem("token", data.access_token);
+        localStorage.setItem("pilotmaster_persona", data.persona || demoPersona);
+        if (data.default_workspace) {
+          localStorage.setItem("pilotmaster_workspace", JSON.stringify(data.default_workspace));
+        } else {
+          localStorage.removeItem("pilotmaster_workspace");
+        }
         await onLogin("Entering PilotMaster Sandbox Workspace...", "Launching Dual Mode Observability Ecosystem", data.user);
       } else {
         setEmail("demo@pilotmaster.ai");
@@ -816,6 +823,40 @@ export default function OpeningLanding({ onLogin, initialMode = "login" }) {
                   </span>
                 </div>
 
+                <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                  <span style={{ fontSize: "10.5px", color: "#94a3b8", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                    Select Access Pathway
+                  </span>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "6px" }}>
+                    {[
+                      { id: "normal", label: "Normal User", sub: "3-doc limit" },
+                      { id: "member", label: "Corpus Member", sub: "Shared org" },
+                      { id: "admin", label: "Corpus Admin", sub: "Datasets & ACL" },
+                    ].map((p) => {
+                      const active = demoPersona === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => setDemoPersona(p.id)}
+                          style={{
+                            padding: "7px 6px",
+                            borderRadius: "8px",
+                            border: active ? "1px solid #3b82f6" : "1px solid rgba(255,255,255,0.1)",
+                            background: active ? "rgba(59,130,246,0.18)" : "rgba(255,255,255,0.03)",
+                            color: active ? "#e0f2fe" : "#cbd5e1",
+                            cursor: "pointer",
+                            textAlign: "left",
+                          }}
+                        >
+                          <div style={{ fontSize: "11px", fontWeight: 700 }}>{p.label}</div>
+                          <div style={{ fontSize: "9.5px", color: "#94a3b8" }}>{p.sub}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <button
                   type="button"
                   onClick={handleQuickDemo}
@@ -830,7 +871,7 @@ export default function OpeningLanding({ onLogin, initialMode = "login" }) {
                     padding: "10px",
                   }}
                 >
-                  ⚡ One-Click Demo Mode
+                  ⚡ Enter Demo as {demoPersona === "admin" ? "Corpus Admin" : demoPersona === "member" ? "Corpus Member" : "Normal User"}
                 </button>
               </form>
             )}

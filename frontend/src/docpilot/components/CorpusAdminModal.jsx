@@ -1,0 +1,416 @@
+import React, { useEffect, useState } from "react";
+import { apiRequest } from "../api.js";
+
+export default function CorpusAdminModal({
+  open,
+  onClose,
+  workspaces,
+  activeWorkspace,
+  onSelectWorkspace,
+  onWorkspacesUpdated,
+  onDocumentsRefresh,
+}) {
+  const [tab, setTab] = useState("datasets"); // "datasets" | "members" | "create"
+  const [newWsName, setNewWsName] = useState("");
+  const [creatingWs, setCreatingWs] = useState(false);
+
+  // Members state
+  const [members, setMembers] = useState([]);
+  const [userQuery, setUserQuery] = useState("");
+  const [userResults, setUserResults] = useState([]);
+  const [inviteRole, setInviteRole] = useState("member");
+
+  // Dataset connector state
+  const [preset, setPreset] = useState("sec_edgar");
+  const [datasetId, setDatasetId] = useState("eloukas/edgar-corpus");
+  const [textColumn, setTextColumn] = useState("section_1");
+  const [metaColumns, setMetaColumns] = useState("year,cik");
+  const [limit, setLimit] = useState(500);
+  const [schemaPreview, setSchemaPreview] = useState(null);
+  const [statusMsg, setStatusMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open || !activeWorkspace) return;
+    apiRequest(`/workspaces/${activeWorkspace.id}/members`)
+      .then((data) => {
+        if (Array.isArray(data)) setMembers(data);
+      })
+      .catch(() => {});
+  }, [open, activeWorkspace]);
+
+  if (!open) return null;
+
+  const handleCreateWorkspace = async (e) => {
+    e.preventDefault();
+    if (!newWsName.trim() || creatingWs) return;
+    setCreatingWs(true);
+    setStatusMsg("");
+    try {
+      const created = await apiRequest("/workspaces/", "POST", {
+        name: newWsName.trim(),
+        mode: "corpus",
+      });
+      if (created?.id) {
+        setNewWsName("");
+        await onWorkspacesUpdated?.(created);
+        setTab("datasets");
+        setStatusMsg(`Workspace "${created.name}" created.`);
+      }
+    } catch (err) {
+      setStatusMsg(err.message || "Failed to create workspace.");
+    } finally {
+      setCreatingWs(false);
+    }
+  };
+
+  const handleUserSearch = async (val) => {
+    setUserQuery(val);
+    if (!val.trim()) {
+      setUserResults([]);
+      return;
+    }
+    try {
+      const rows = await apiRequest(`/workspaces/users/search?q=${encodeURIComponent(val.trim())}`);
+      if (Array.isArray(rows)) setUserResults(rows);
+    } catch {
+      setUserResults([]);
+    }
+  };
+
+  const handleAddMember = async (userId) => {
+    if (!activeWorkspace) return;
+    setStatusMsg("");
+    try {
+      await apiRequest(`/workspaces/${activeWorkspace.id}/members`, "POST", {
+        user_id: userId,
+        role: inviteRole,
+        acl_groups: ["all", inviteRole],
+      });
+      const updated = await apiRequest(`/workspaces/${activeWorkspace.id}/members`);
+      if (Array.isArray(updated)) setMembers(updated);
+      setStatusMsg("Workspace member updated.");
+    } catch (err) {
+      setStatusMsg(err.message || "Only Corpus Admins can add members.");
+    }
+  };
+
+  const handlePresetChange = (val) => {
+    setPreset(val);
+    setSchemaPreview(null);
+    if (val === "sec_edgar") {
+      setDatasetId("eloukas/edgar-corpus");
+      setTextColumn("section_1");
+      setMetaColumns("year,cik");
+    } else if (val === "uap_gov") {
+      setDatasetId("reducto/ufocr");
+      setTextColumn("content");
+      setMetaColumns("agency,filename,page");
+    } else if (val === "nuforc") {
+      setDatasetId("jason1966/NUFORC_ufo-sightings");
+      setTextColumn("comments");
+      setMetaColumns("state,year,shape");
+    } else if (val === "wikipedia") {
+      setDatasetId("wikimedia/wikipedia");
+      setTextColumn("text");
+      setMetaColumns("title");
+    } else {
+      setDatasetId("");
+      setTextColumn("text");
+      setMetaColumns("");
+    }
+  };
+
+  const handleInspectDataset = async () => {
+    if (!activeWorkspace || !datasetId.trim() || busy) return;
+    setBusy(true);
+    setStatusMsg("");
+    try {
+      const res = await apiRequest(`/workspaces/${activeWorkspace.id}/datasets/inspect`, "POST", {
+        dataset_id: datasetId.trim(),
+      });
+      if (res?.columns) {
+        setSchemaPreview(res);
+        setTextColumn(res.suggested_text_column || "text");
+        setMetaColumns((res.suggested_metadata_columns || []).join(","));
+      } else {
+        setStatusMsg(res?.detail || "Inspection failed.");
+      }
+    } catch (err) {
+      setStatusMsg(err.message || "Could not inspect dataset.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStartIngestion = async () => {
+    if (!activeWorkspace || busy) return;
+    setBusy(true);
+    setStatusMsg("");
+    try {
+      const res = await apiRequest(`/workspaces/${activeWorkspace.id}/datasets/ingest`, "POST", {
+        preset,
+        dataset_id: datasetId.trim() || null,
+        text_column: textColumn.trim() || "text",
+        metadata_columns: metaColumns
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        limit: Number(limit) || 500,
+      });
+      setStatusMsg(`Streaming ingestion queued (${res.limit} records) into "${activeWorkspace.name}".`);
+      setTimeout(() => onDocumentsRefresh?.(), 3000);
+    } catch (err) {
+      setStatusMsg(err.message || "Failed to start ingestion (Corpus Admin required).");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      style={{
+        position: "fixed",
+        inset: 0,
+        background: "rgba(2, 6, 23, 0.78)",
+        backdropFilter: "blur(6px)",
+        zIndex: 1000,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: "16px",
+      }}
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          width: "100%",
+          maxWidth: "660px",
+          background: "#0f172a",
+          border: "1px solid rgba(148, 163, 184, 0.2)",
+          borderRadius: "16px",
+          padding: "20px",
+          color: "#f8fafc",
+          maxHeight: "88vh",
+          overflowY: "auto",
+        }}
+      >
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px" }}>
+          <div>
+            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>Corpus Workspace Admin</h3>
+            <span style={{ fontSize: "12px", color: "#94a3b8" }}>
+              Active: {activeWorkspace ? `${activeWorkspace.name} (${activeWorkspace.role})` : "None"}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            style={{
+              background: "rgba(255,255,255,0.06)",
+              border: "none",
+              color: "#cbd5e1",
+              borderRadius: "8px",
+              padding: "6px 10px",
+              cursor: "pointer",
+            }}
+          >
+            ✕
+          </button>
+        </div>
+
+        <div style={{ display: "flex", gap: "8px", marginBottom: "16px" }}>
+          {[
+            { id: "datasets", label: "Connect Dataset" },
+            { id: "members", label: "Members & ACLs" },
+            { id: "create", label: "+ New Workspace" },
+          ].map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              style={{
+                padding: "7px 12px",
+                borderRadius: "8px",
+                border: "none",
+                cursor: "pointer",
+                fontSize: "12px",
+                fontWeight: 600,
+                background: tab === t.id ? "#2563eb" : "rgba(255,255,255,0.06)",
+                color: "#fff",
+              }}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {statusMsg && (
+          <div
+            style={{
+              padding: "8px 12px",
+              borderRadius: "8px",
+              background: "rgba(59, 130, 246, 0.14)",
+              border: "1px solid rgba(59, 130, 246, 0.35)",
+              fontSize: "12px",
+              marginBottom: "12px",
+            }}
+          >
+            {statusMsg}
+          </div>
+        )}
+
+        {tab === "datasets" && activeWorkspace && (
+          <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+            <label style={{ fontSize: "12px", color: "#94a3b8" }}>Preset or Custom Hugging Face Dataset</label>
+            <select
+              value={preset}
+              onChange={(e) => handlePresetChange(e.target.value)}
+              style={{ padding: "8px", borderRadius: "8px", background: "#1e293b", color: "#fff", border: "1px solid rgba(255,255,255,0.12)" }}
+            >
+              <option value="sec_edgar">SEC 10-K Filings (eloukas/edgar-corpus)</option>
+              <option value="uap_gov">Declassified Gov UAP Files (reducto/ufocr)</option>
+              <option value="nuforc">NUFORC Witness Sightings (jason1966/NUFORC_ufo-sightings)</option>
+              <option value="wikipedia">English Wikipedia (wikimedia/wikipedia)</option>
+              <option value="custom">Custom Hugging Face Dataset ID</option>
+            </select>
+
+            <div style={{ display: "flex", gap: "8px" }}>
+              <input
+                type="text"
+                value={datasetId}
+                onChange={(e) => setDatasetId(e.target.value)}
+                placeholder="e.g. pile-of-law/pile-of-law"
+                style={{ flex: 1, padding: "8px", borderRadius: "8px", background: "#1e293b", color: "#fff", border: "1px solid rgba(255,255,255,0.12)" }}
+              />
+              <button
+                type="button"
+                onClick={handleInspectDataset}
+                disabled={busy}
+                style={{ padding: "8px 12px", borderRadius: "8px", background: "rgba(255,255,255,0.1)", color: "#fff", border: "none", cursor: "pointer", fontSize: "12px" }}
+              >
+                Inspect Schema
+              </button>
+            </div>
+
+            {schemaPreview && (
+              <div style={{ padding: "8px", borderRadius: "8px", background: "#020617", fontSize: "11px", color: "#cbd5e1" }}>
+                <div><b>Detected Columns:</b> {schemaPreview.columns.join(", ")}</div>
+              </div>
+            )}
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 100px", gap: "8px" }}>
+              <div>
+                <label style={{ fontSize: "11px", color: "#94a3b8" }}>Text Column</label>
+                <input
+                  type="text"
+                  value={textColumn}
+                  onChange={(e) => setTextColumn(e.target.value)}
+                  style={{ width: "100%", padding: "7px", borderRadius: "8px", background: "#1e293b", color: "#fff", border: "1px solid rgba(255,255,255,0.12)" }}
+                />
+              </div>
+              <div>
+                <label style={{ fontSize: "11px", color: "#94a3b8" }}>Metadata Columns</label>
+                <input
+                  type="text"
+                  value={metaColumns}
+                  onChange={(e) => setMetaColumns(e.target.value)}
+                  style={{ width: "100%", padding: "7px", borderRadius: "8px", background: "#1e293b", color: "#fff", border: "1px solid rgba(255,255,255,0.12)" }}
+                />
+              </div>
+              <div>
+                <label style={{ fontSize: "11px", color: "#94a3b8" }}>Limit</label>
+                <input
+                  type="number"
+                  value={limit}
+                  onChange={(e) => setLimit(e.target.value)}
+                  style={{ width: "100%", padding: "7px", borderRadius: "8px", background: "#1e293b", color: "#fff", border: "1px solid rgba(255,255,255,0.12)" }}
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleStartIngestion}
+              disabled={busy}
+              style={{ padding: "10px", borderRadius: "8px", background: "#2563eb", color: "#fff", border: "none", cursor: "pointer", fontWeight: 600 }}
+            >
+              {busy ? "Working..." : "Start Streaming Ingestion"}
+            </button>
+          </div>
+        )}
+
+        {tab === "members" && activeWorkspace && (
+          <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+            <div style={{ display: "flex", gap: "8px" }}>
+              <input
+                type="text"
+                value={userQuery}
+                onChange={(e) => handleUserSearch(e.target.value)}
+                placeholder="Search users by username or email..."
+                style={{ flex: 1, padding: "8px", borderRadius: "8px", background: "#1e293b", color: "#fff", border: "1px solid rgba(255,255,255,0.12)" }}
+              />
+              <select
+                value={inviteRole}
+                onChange={(e) => setInviteRole(e.target.value)}
+                style={{ padding: "8px", borderRadius: "8px", background: "#1e293b", color: "#fff", border: "1px solid rgba(255,255,255,0.12)" }}
+              >
+                <option value="member">Member</option>
+                <option value="admin">Admin</option>
+              </select>
+            </div>
+
+            {userResults.length > 0 && (
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px", background: "#020617", padding: "8px", borderRadius: "8px" }}>
+                {userResults.map((u) => (
+                  <div key={u.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "12px" }}>
+                    <span>{u.username} ({u.email})</span>
+                    <button
+                      type="button"
+                      onClick={() => handleAddMember(u.id)}
+                      style={{ padding: "4px 8px", borderRadius: "6px", background: "#2563eb", color: "#fff", border: "none", cursor: "pointer", fontSize: "11px" }}
+                    >
+                      Add
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div style={{ fontSize: "12px", fontWeight: 600, marginTop: "6px" }}>Current Members ({members.length})</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+              {members.map((m) => (
+                <div key={m.user_id} style={{ display: "flex", justifyContent: "space-between", padding: "6px 10px", background: "#1e293b", borderRadius: "8px", fontSize: "12px" }}>
+                  <span>{m.username} ({m.email})</span>
+                  <span style={{ color: m.role === "admin" ? "#60a5fa" : "#94a3b8", fontWeight: 600 }}>{m.role.toUpperCase()}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {tab === "create" && (
+          <form onSubmit={handleCreateWorkspace} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+            <label style={{ fontSize: "12px", color: "#94a3b8" }}>Organization / Corpus Workspace Name</label>
+            <input
+              type="text"
+              required
+              value={newWsName}
+              onChange={(e) => setNewWsName(e.target.value)}
+              placeholder="e.g. Acme Legal & Financial Corpus"
+              style={{ padding: "8px", borderRadius: "8px", background: "#1e293b", color: "#fff", border: "1px solid rgba(255,255,255,0.12)" }}
+            />
+            <button
+              type="submit"
+              disabled={creatingWs}
+              style={{ padding: "10px", borderRadius: "8px", background: "#2563eb", color: "#fff", border: "none", cursor: "pointer", fontWeight: 600 }}
+            >
+              {creatingWs ? "Creating..." : "Create Unlimited Corpus Workspace"}
+            </button>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}
+

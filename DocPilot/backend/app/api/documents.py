@@ -9,6 +9,7 @@ from fastapi import (
 
 from sqlalchemy.orm import Session
 
+import hashlib
 import shutil
 import os
 import uuid
@@ -59,27 +60,41 @@ async def upload_document(
     background_tasks: BackgroundTasks,
     files: list[UploadFile] = File(...),
     session_id: int | None = None,
+    workspace_id: int | None = None,
     chunker: str | None = None,
     embedding_model: str | None = None,
     async_ingest: bool = False,
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if workspace_id is not None:
+        from DocPilot.backend.app.models.workspace import WorkspaceMember
 
-    document_count = (
-        db.query(Document)
-        .filter(Document.owner_id == current_user.id)
-        .count()
-    )
-
-    if (
-        current_user.plan == "free"
-        and document_count + len(files) > 3
-    ):
-        raise HTTPException(
-            status_code=403,
-            detail="Free plan upload limit reached.",
+        member = (
+            db.query(WorkspaceMember)
+            .filter(
+                WorkspaceMember.workspace_id == workspace_id,
+                WorkspaceMember.user_id == current_user.id,
+            )
+            .first()
         )
+        if not member:
+            raise HTTPException(status_code=403, detail="Not a member of this corpus workspace.")
+    else:
+        document_count = (
+            db.query(Document)
+            .filter(Document.owner_id == current_user.id, Document.workspace_id.is_(None))
+            .count()
+        )
+
+        if (
+            current_user.plan == "free"
+            and document_count + len(files) > 3
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Free plan upload limit reached. Switch to a Corpus Workspace for unlimited uploads.",
+            )
 
     allowed_extensions = [
         ".pdf",
@@ -140,11 +155,37 @@ async def upload_document(
             with open(file_path, "wb") as buffer:
                 shutil.copyfileobj(file.file, buffer)
 
+            with open(file_path, "rb") as hf:
+                content_hash = hashlib.sha256(hf.read()).hexdigest()
+
+            if workspace_id is not None:
+                dup = (
+                    db.query(Document)
+                    .filter(
+                        Document.workspace_id == workspace_id,
+                        Document.content_hash == content_hash,
+                    )
+                    .first()
+                )
+                if dup:
+                    if os.path.exists(file_path):
+                        os.remove(file_path)
+                    uploaded_documents.append(
+                        {
+                            "document_id": dup.id,
+                            "filename": dup.filename,
+                            "status": "deduplicated",
+                        }
+                    )
+                    continue
+
             doc = Document(
                 owner_id=current_user.id,
+                workspace_id=workspace_id,
                 session_id=session_id,
                 filename=file.filename,
                 filepath=file_path,
+                content_hash=content_hash,
                 file_size=os.path.getsize(file_path),
             )
             pending_items.append((doc, file_path, file.content_type))
@@ -214,6 +255,7 @@ async def upload_document(
 
         document = Document(
             owner_id=current_user.id,
+            workspace_id=workspace_id,
             session_id=session_id,
             filename=file.filename,
             filepath=file_path,
@@ -296,12 +338,35 @@ async def upload_document(
 )
 def get_documents(
     session_id: int | None = None,
+    workspace_id: int | None = None,
     all_docs: bool = False,
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    if workspace_id is not None:
+        from DocPilot.backend.app.models.workspace import WorkspaceMember
 
-    query = db.query(Document).filter(Document.owner_id == current_user.id)
+        member = (
+            db.query(WorkspaceMember)
+            .filter(
+                WorkspaceMember.workspace_id == workspace_id,
+                WorkspaceMember.user_id == current_user.id,
+            )
+            .first()
+        )
+        if not member:
+            raise HTTPException(status_code=403, detail="Not a member of this workspace.")
+        return (
+            db.query(Document)
+            .filter(Document.workspace_id == workspace_id)
+            .order_by(Document.id.desc())
+            .all()
+        )
+
+    query = db.query(Document).filter(
+        Document.owner_id == current_user.id,
+        Document.workspace_id.is_(None),
+    )
 
     if not all_docs:
         if session_id is not None:

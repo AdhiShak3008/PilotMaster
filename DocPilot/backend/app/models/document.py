@@ -12,11 +12,15 @@ class Document(Base):
 
     owner_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
 
+    workspace_id = Column(Integer, ForeignKey("workspaces.id"), nullable=True, index=True)
+
     session_id = Column(Integer, ForeignKey("chat_sessions.id"), nullable=True, index=True)
 
     filename = Column(String, nullable=False)
 
     filepath = Column(String, nullable=False)
+
+    content_hash = Column(String, nullable=True, index=True)
 
     file_size = Column(Integer)
 

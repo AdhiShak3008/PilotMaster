@@ -20,6 +20,7 @@ class ChatRequest(BaseModel):
 
     mode: str = "production"
     document_ids: list[int] | None = None
+    workspace_id: int | None = None
     chunker: str | None = None
     embedding_model: str | None = None
     synthesis_mode: bool = False

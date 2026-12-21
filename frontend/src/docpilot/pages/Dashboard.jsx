@@ -5,6 +5,7 @@ import MarkdownRenderer from "../components/MarkdownRenderer";
 import GlossaryDrawer from "../../components/GlossaryDrawer";
 import GlossaryButton from "../../components/GlossaryButton";
 import LoadingOverlay from "../../components/LoadingOverlay";
+import CorpusAdminModal from "../components/CorpusAdminModal";
 import { cleanDocName, formatPage } from "../../utils/formatUtils";
 
 
@@ -773,6 +774,61 @@ let _cachedModels = null;
 
   const [uploadProgress, setUploadProgress] = useState("");
   const [synthesisMode, setSynthesisMode] = useState(false);
+  const [corpusMode, setCorpusMode] = useState(() => Boolean(localStorage.getItem("pilotmaster_workspace")));
+  const [workspaces, setWorkspaces] = useState([]);
+  const [activeWorkspace, setActiveWorkspace] = useState(() => {
+    try {
+      const saved = localStorage.getItem("pilotmaster_workspace");
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [showCorpusAdmin, setShowCorpusAdmin] = useState(false);
+
+  const refreshWorkspaces = async (selectWs = null) => {
+    try {
+      const list = await apiRequest("/workspaces/");
+      if (Array.isArray(list)) {
+        setWorkspaces(list);
+        if (selectWs) {
+          setActiveWorkspace(selectWs);
+          localStorage.setItem("pilotmaster_workspace", JSON.stringify(selectWs));
+        } else if (!activeWorkspace && list.length > 0) {
+          setActiveWorkspace(list[0]);
+        }
+      }
+    } catch {
+      // Non-fatal if workspaces not configured
+    }
+  };
+
+  const refreshWorkspaceDocs = async (wsId) => {
+    if (!wsId) return;
+    try {
+      const docData = await apiRequest(`/docs/?workspace_id=${wsId}`);
+      if (Array.isArray(docData)) {
+        const formatted = docData.map((d, index) => ({
+          document_id: d.id ?? d.document_id ?? index,
+          filename: cleanDocName(d.filename ?? d.name ?? `Document ${index + 1}`),
+        }));
+        setDocuments(formatted);
+        setSelectedDocumentIds(formatted.map((d) => d.document_id));
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    refreshWorkspaces();
+  }, []);
+
+  useEffect(() => {
+    if (corpusMode && activeWorkspace?.id) {
+      refreshWorkspaceDocs(activeWorkspace.id);
+    }
+  }, [corpusMode, activeWorkspace?.id]);
 
   const uploadFile = async () => {
     if (files.length === 0 || uploading) return;
@@ -800,9 +856,10 @@ let _cachedModels = null;
 
         const queryParams = new URLSearchParams();
         if (currentSessionId) queryParams.set("session_id", currentSessionId);
+        if (corpusMode && activeWorkspace?.id) queryParams.set("workspace_id", activeWorkspace.id);
         if (selectedChunker) queryParams.set("chunker", selectedChunker);
         if (selectedEmbeddingModel) queryParams.set("embedding_model", selectedEmbeddingModel);
-        if (useAsyncBatch) queryParams.set("async_ingest", "true");
+        if (useAsyncBatch || corpusMode) queryParams.set("async_ingest", "true");
 
         const url = `/docs/upload${queryParams.toString() ? `?${queryParams.toString()}` : ""}`;
         const data = await apiRequest(url, "POST", formData);
@@ -882,6 +939,7 @@ let _cachedModels = null;
         model_name: selectedModel,
         mode: experimentMode ? "experimental" : "production",
         synthesis_mode: synthesisMode,
+        workspace_id: corpusMode && activeWorkspace?.id ? activeWorkspace.id : null,
         document_ids:
           selectedDocumentIds && selectedDocumentIds.length > 0
             ? selectedDocumentIds
@@ -1053,6 +1111,16 @@ let _cachedModels = null;
           subtext={experimentMode ? "Dual Mode Laboratory · PilotCore Kernel" : "Enterprise Observable Document Intelligence"}
         />
       )}
+
+      <CorpusAdminModal
+        open={showCorpusAdmin}
+        onClose={() => setShowCorpusAdmin(false)}
+        workspaces={workspaces}
+        activeWorkspace={activeWorkspace}
+        onSelectWorkspace={(ws) => setActiveWorkspace(ws)}
+        onWorkspacesUpdated={refreshWorkspaces}
+        onDocumentsRefresh={() => refreshWorkspaceDocs(activeWorkspace?.id)}
+      />
 
       {/* Mobile backdrop for drawer */}
       {sidebarOpen && (
@@ -1518,6 +1586,61 @@ let _cachedModels = null;
               {experimentMode ? "← Production" : "🧪 Experimental"}
             </a>
 
+
+            <div style={{ display: "inline-flex", borderRadius: "9999px", border: "1px solid rgba(255,255,255,0.12)", overflow: "hidden" }}>
+              <button
+                type="button"
+                onClick={() => setCorpusMode(false)}
+                style={{
+                  padding: "5px 10px",
+                  border: "none",
+                  cursor: "pointer",
+                  fontSize: "11.5px",
+                  fontWeight: 600,
+                  background: !corpusMode ? "rgba(59,130,246,0.25)" : "transparent",
+                  color: !corpusMode ? "#bfdbfe" : "var(--text-muted)",
+                }}
+              >
+                Normal
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCorpusMode(true);
+                  if (!activeWorkspace && workspaces.length === 0) setShowCorpusAdmin(true);
+                }}
+                style={{
+                  padding: "5px 10px",
+                  border: "none",
+                  cursor: "pointer",
+                  fontSize: "11.5px",
+                  fontWeight: 600,
+                  background: corpusMode ? "rgba(16,185,129,0.25)" : "transparent",
+                  color: corpusMode ? "#a7f3d0" : "var(--text-muted)",
+                }}
+              >
+                Corpus
+              </button>
+            </div>
+
+            {corpusMode && (
+              <button
+                type="button"
+                onClick={() => setShowCorpusAdmin(true)}
+                style={{
+                  padding: "5px 11px",
+                  borderRadius: "9999px",
+                  border: "1px solid rgba(16,185,129,0.35)",
+                  background: "rgba(16,185,129,0.12)",
+                  color: "#6ee7b7",
+                  cursor: "pointer",
+                  fontSize: "11.5px",
+                  fontWeight: 600,
+                }}
+              >
+                ⚙ {activeWorkspace ? activeWorkspace.name : "Corpus Admin"}
+              </button>
+            )}
 
             <button
               onClick={deleteActiveDocument}

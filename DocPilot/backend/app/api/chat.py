@@ -91,6 +91,20 @@ def ask(
 
     db.commit()
 
+    if query.workspace_id is not None:
+        from DocPilot.backend.app.models.workspace import WorkspaceMember
+
+        mem = (
+            db.query(WorkspaceMember)
+            .filter(
+                WorkspaceMember.workspace_id == query.workspace_id,
+                WorkspaceMember.user_id == current_user.id,
+            )
+            .first()
+        )
+        if not mem:
+            raise HTTPException(status_code=403, detail="Not a member of this workspace.")
+
     try:
         rag_response = ask_question(
             question=query.question,
@@ -107,7 +121,11 @@ def ask(
             chat_history=chat_history,
             synthesis_mode=query.synthesis_mode,
             archive=query.archive,
-            archive_filters=query.archive_filters,
+            archive_filters=(
+                {**(query.archive_filters or {}), "workspace_id": str(query.workspace_id)}
+                if query.workspace_id is not None
+                else query.archive_filters
+            ),
         )
 
     except AuthenticationError as exc:

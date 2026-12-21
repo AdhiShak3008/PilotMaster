@@ -104,24 +104,97 @@ def login(
 
 
 @router.post("/demo")
-def demo_login(db: Session = Depends(get_db)):
-    """Single-round-trip demo sandbox login (finds or provisions demo user)."""
-    demo_email = "demo@pilotmaster.ai"
-    db_user = db.query(User).filter(User.email == demo_email).first()
+def demo_login(
+    persona: str = "normal",
+    db: Session = Depends(get_db),
+):
+    """Single-round-trip demo login supporting 3 personas: normal | member | admin."""
+    from DocPilot.backend.app.models.workspace import Workspace, WorkspaceMember
+    import json as _json
+
+    p = (persona or "normal").strip().lower()
+    if p not in ("normal", "member", "admin"):
+        p = "normal"
+
+    persona_map = {
+        "normal": ("demo@pilotmaster.ai", "demo_pilot", "free"),
+        "member": ("corpus_member@pilotmaster.ai", "corpus_member", "pro"),
+        "admin": ("corpus_admin@pilotmaster.ai", "corpus_admin", "pro"),
+    }
+    email, username, plan = persona_map[p]
+
+    db_user = db.query(User).filter(User.email == email).first()
     if not db_user:
         db_user = User(
-            username="demo_pilot",
-            email=demo_email,
+            username=username,
+            email=email,
             hashed_password=hash_password("demo12345"),
+            plan=plan,
         )
         db.add(db_user)
         db.commit()
         db.refresh(db_user)
 
+    default_workspace = None
+    if p in ("admin", "member"):
+        admin_user = db.query(User).filter(User.email == "corpus_admin@pilotmaster.ai").first()
+        if not admin_user:
+            admin_user = User(
+                username="corpus_admin",
+                email="corpus_admin@pilotmaster.ai",
+                hashed_password=hash_password("demo12345"),
+                plan="pro",
+            )
+            db.add(admin_user)
+            db.commit()
+            db.refresh(admin_user)
+
+        ws = db.query(Workspace).filter(Workspace.slug == "enterprise-corpus-lab").first()
+        if not ws:
+            ws = Workspace(
+                name="Enterprise Corpus Lab",
+                slug="enterprise-corpus-lab",
+                owner_id=admin_user.id,
+                mode="corpus",
+                qdrant_collection="pilotmaster_default",
+                doc_limit=None,
+            )
+            db.add(ws)
+            db.commit()
+            db.refresh(ws)
+
+        mem = (
+            db.query(WorkspaceMember)
+            .filter(
+                WorkspaceMember.workspace_id == ws.id,
+                WorkspaceMember.user_id == db_user.id,
+            )
+            .first()
+        )
+        if not mem:
+            mem = WorkspaceMember(
+                workspace_id=ws.id,
+                user_id=db_user.id,
+                role="admin" if p == "admin" else "member",
+                acl_groups_json=_json.dumps(["all", p]),
+            )
+            db.add(mem)
+            db.commit()
+
+        default_workspace = {
+            "id": ws.id,
+            "name": ws.name,
+            "slug": ws.slug,
+            "mode": ws.mode,
+            "role": mem.role,
+        }
+
     access_token = create_access_token(data={"sub": db_user.email})
     return {
         "access_token": access_token,
         "token_type": "bearer",
+        "persona": p,
+        "default_workspace": default_workspace,
         "user": {
             "id": db_user.id,
             "username": db_user.username,

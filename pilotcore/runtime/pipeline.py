@@ -137,7 +137,7 @@ def run_pipeline(
         result = retrieve(
             strategy=experiment_config.retrieval_method,
             query=search_text,
-            user_id=None if archive == "uap" else user_id,
+            user_id=None if (archive == "uap" or (archive_filters and archive_filters.get("workspace_id"))) else user_id,
             source=source,
             document_ids=document_ids,
             trace_id=trace.trace_id,

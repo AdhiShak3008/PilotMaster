@@ -1,5 +1,6 @@
 import os
 import logging
+import threading
 
 # Prevent transformers from probing/importing TensorFlow/Keras on PyTorch-only hosts
 os.environ.setdefault("TRANSFORMERS_NO_TF", "1")
@@ -27,6 +28,7 @@ DEFAULT_MODEL_KEY = "all-mpnet-base-v2"
 DEFAULT_BATCH_SIZE = int(os.getenv("EMBEDDING_BATCH_SIZE", "64"))
 _loaded_models = {}
 _loaded_tokenizers = {}
+_MODEL_LOCK = threading.Lock()
 
 
 def _resolve_device() -> str:
@@ -50,11 +52,13 @@ def resolve_model_name(model_key: str | None) -> str:
 def get_embedding_model(model_name: str | None = None):
     resolved = resolve_model_name(model_name)
     if resolved not in _loaded_models:
-        from sentence_transformers import SentenceTransformer
+        with _MODEL_LOCK:
+            if resolved not in _loaded_models:
+                from sentence_transformers import SentenceTransformer
 
-        device = _resolve_device()
-        logger.info("Loading embedding model: %s on %s", resolved, device)
-        _loaded_models[resolved] = SentenceTransformer(resolved, device=device)
+                device = _resolve_device()
+                logger.info("Loading embedding model: %s on %s", resolved, device)
+                _loaded_models[resolved] = SentenceTransformer(resolved, device=device)
     return _loaded_models[resolved]
 
 

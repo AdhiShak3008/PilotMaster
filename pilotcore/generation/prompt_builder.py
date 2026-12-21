@@ -58,10 +58,15 @@ def build_prompt(trace, chat_history=None):
     # If parent_text exists in metadata, use parent texts with deduplication
     seen_texts = set()
     context_parts = []
+    total_context_chars = 0
+    max_chunk_chars = 2500
+    max_total_chars = 16000
     for chunk in retrieved_chunks:
         chunk_obj = getattr(chunk, "chunk", chunk)
         meta = getattr(chunk_obj, "metadata", {}) or {}
         text = meta.get("parent_text") or getattr(chunk_obj, "text", "")
+        if text and len(text) > max_chunk_chars:
+            text = text[:max_chunk_chars] + "... [truncated]"
         raw_doc_name = (
             meta.get("document_name")
             or meta.get("file_name")
@@ -96,6 +101,9 @@ def build_prompt(trace, chat_history=None):
                 header = f"--- Source Tag: {tag} ---"
             else:
                 header = f"--- Source: {doc_name}" + (f" (Page {page_num})" if page_num is not None else "") + " ---"
+            if total_context_chars + len(text) > max_total_chars and context_parts:
+                break
+            total_context_chars += len(text)
             context_parts.append(f"{header}\n{text}")
 
     context = "\n\n".join(context_parts) if context_parts else "No relevant document context found."

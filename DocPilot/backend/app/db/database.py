@@ -29,6 +29,8 @@ Base.metadata.create_all(bind=engine)
 try:
     with engine.connect() as conn:
         conn.execute(text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS chunks_json TEXT;"))
+        conn.execute(text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS workspace_id INTEGER;"))
+        conn.execute(text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS content_hash TEXT;"))
         conn.commit()
 except Exception as e:
     print(f"Migration note: {e}")

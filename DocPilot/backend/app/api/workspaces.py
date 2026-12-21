@@ -1,0 +1,458 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import hashlib
+import json
+import re
+import threading
+from typing import Any, Literal, Optional
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import or_
+from sqlalchemy.orm import Session
+
+from DocPilot.backend.app.core.dependencies import get_current_user
+from DocPilot.backend.app.db.database import SessionLocal
+from DocPilot.backend.app.db.session import get_db
+from DocPilot.backend.app.models.document import Document
+from DocPilot.backend.app.models.user import User
+from DocPilot.backend.app.models.workspace import Workspace, WorkspaceMember
+from pilotcore.config import REDIS_URL
+from pilotcore.retrieval.backends import QdrantBackend, get_vector_backend
+from pilotcore.retrieval.embeddings import get_embeddings_batch
+
+router = APIRouter()
+_DATASET_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="corpus-dataset")
+_LOCAL_LOCKS: set[str] = set()
+_LOCAL_LOCK_GUARD = threading.Lock()
+
+
+@contextmanager
+def acquire_workspace_lock(lock_name: str, ttl_seconds: int = 15):
+    """
+    DiffWeave-inspired distributed mutex (Redis SET NX EX with local fallback)
+    to prevent race conditions during workspace creation, member updates, or dataset ingestion.
+    """
+    redis_client = None
+    acquired_redis = False
+    if REDIS_URL:
+        try:
+            import redis
+
+            redis_client = redis.Redis.from_url(REDIS_URL, decode_responses=True, socket_timeout=0.5)
+            acquired_redis = bool(redis_client.set(f"pilotmaster:lock:{lock_name}", "1", nx=True, ex=ttl_seconds))
+            if not acquired_redis:
+                raise HTTPException(status_code=409, detail="Workspace operation already in progress.")
+        except HTTPException:
+            raise
+        except Exception:
+            redis_client = None
+
+    if not redis_client:
+        with _LOCAL_LOCK_GUARD:
+            if lock_name in _LOCAL_LOCKS:
+                raise HTTPException(status_code=409, detail="Workspace operation already in progress.")
+            _LOCAL_LOCKS.add(lock_name)
+
+    try:
+        yield
+    finally:
+        if redis_client and acquired_redis:
+            try:
+                redis_client.delete(f"pilotmaster:lock:{lock_name}")
+            except Exception:
+                pass
+        else:
+            with _LOCAL_LOCK_GUARD:
+                _LOCAL_LOCKS.discard(lock_name)
+
+
+def compute_content_hash(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _slugify(name: str) -> str:
+    base = re.sub(r"[^a-z0-9-]+", "-", name.strip().lower()).strip("-")
+    return base or f"ws-{uuid.uuid4().hex[:6]}"
+
+
+def _require_member(db: Session, workspace_id: int, user_id: int, admin_only: bool = False) -> WorkspaceMember:
+    member = (
+        db.query(WorkspaceMember)
+        .filter(
+            WorkspaceMember.workspace_id == workspace_id,
+            WorkspaceMember.user_id == user_id,
+        )
+        .first()
+    )
+    if not member:
+        raise HTTPException(status_code=403, detail="Not a member of this workspace.")
+    if admin_only and member.role != "admin":
+        raise HTTPException(status_code=403, detail="Corpus Admin privileges required.")
+    return member
+
+
+class CreateWorkspaceRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=80)
+    mode: Literal["corpus", "normal"] = "corpus"
+
+
+class AddMemberRequest(BaseModel):
+    user_id: int
+    role: Literal["admin", "member"] = "member"
+    acl_groups: list[str] = Field(default_factory=list)
+
+
+class InspectDatasetRequest(BaseModel):
+    dataset_id: str
+    config_name: Optional[str] = None
+    split: str = "train"
+
+
+class IngestDatasetRequest(BaseModel):
+    preset: Optional[Literal["uap_gov", "nuforc", "sec_edgar", "wikipedia", "custom"]] = "custom"
+    dataset_id: Optional[str] = None
+    config_name: Optional[str] = None
+    split: str = "train"
+    text_column: str = "text"
+    metadata_columns: list[str] = Field(default_factory=list)
+    limit: int = Field(default=500, ge=1, le=100000)
+
+
+@router.get("/")
+def list_workspaces(
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    rows = (
+        db.query(Workspace, WorkspaceMember)
+        .join(WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id)
+        .filter(WorkspaceMember.user_id == current_user.id)
+        .order_by(Workspace.id.asc())
+        .all()
+    )
+    result = []
+    for ws, mem in rows:
+        doc_count = db.query(Document).filter(Document.workspace_id == ws.id).count()
+        result.append(
+            {
+                "id": ws.id,
+                "name": ws.name,
+                "slug": ws.slug,
+                "mode": ws.mode,
+                "role": mem.role,
+                "acl_groups": json.loads(mem.acl_groups_json or "[]"),
+                "doc_count": doc_count,
+                "doc_limit": ws.doc_limit,
+                "qdrant_collection": ws.qdrant_collection,
+            }
+        )
+    return result
+
+
+@router.post("/")
+def create_workspace(
+    request: CreateWorkspaceRequest,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    slug = _slugify(request.name)
+    with acquire_workspace_lock(f"create_ws:{slug}"):
+        existing = db.query(Workspace).filter(Workspace.slug == slug).first()
+        if existing:
+            slug = f"{slug}-{uuid.uuid4().hex[:4]}"
+
+        ws = Workspace(
+            name=request.name.strip(),
+            slug=slug,
+            owner_id=current_user.id,
+            mode=request.mode,
+            qdrant_collection="pilotmaster_default",
+            doc_limit=None if request.mode == "corpus" else 10,
+        )
+        db.add(ws)
+        db.flush()
+
+        member = WorkspaceMember(
+            workspace_id=ws.id,
+            user_id=current_user.id,
+            role="admin",
+            acl_groups_json=json.dumps(["admin", "all"]),
+        )
+        db.add(member)
+        db.commit()
+        db.refresh(ws)
+
+    return {
+        "id": ws.id,
+        "name": ws.name,
+        "slug": ws.slug,
+        "mode": ws.mode,
+        "role": "admin",
+        "doc_limit": ws.doc_limit,
+    }
+
+
+@router.get("/users/search")
+def search_users(
+    q: str = Query(..., min_length=1),
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    term = f"%{q.strip()}%"
+    users = (
+        db.query(User)
+        .filter(or_(User.username.ilike(term), User.email.ilike(term)))
+        .limit(15)
+        .all()
+    )
+    return [
+        {"id": u.id, "username": u.username, "email": u.email}
+        for u in users
+    ]
+
+
+@router.get("/{workspace_id}/members")
+def list_workspace_members(
+    workspace_id: int,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _require_member(db, workspace_id, current_user.id, admin_only=False)
+    rows = (
+        db.query(WorkspaceMember, User)
+        .join(User, User.id == WorkspaceMember.user_id)
+        .filter(WorkspaceMember.workspace_id == workspace_id)
+        .all()
+    )
+    return [
+        {
+            "user_id": u.id,
+            "username": u.username,
+            "email": u.email,
+            "role": mem.role,
+            "acl_groups": json.loads(mem.acl_groups_json or "[]"),
+        }
+        for mem, u in rows
+    ]
+
+
+@router.post("/{workspace_id}/members")
+def add_or_update_member(
+    workspace_id: int,
+    request: AddMemberRequest,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _require_member(db, workspace_id, current_user.id, admin_only=True)
+    target_user = db.query(User).filter(User.id == request.user_id).first()
+    if not target_user:
+        raise HTTPException(status_code=404, detail="Target user not found.")
+
+    with acquire_workspace_lock(f"ws_member:{workspace_id}:{request.user_id}"):
+        existing = (
+            db.query(WorkspaceMember)
+            .filter(
+                WorkspaceMember.workspace_id == workspace_id,
+                WorkspaceMember.user_id == request.user_id,
+            )
+            .first()
+        )
+        if existing:
+            existing.role = request.role
+            existing.acl_groups_json = json.dumps(request.acl_groups)
+        else:
+            existing = WorkspaceMember(
+                workspace_id=workspace_id,
+                user_id=request.user_id,
+                role=request.role,
+                acl_groups_json=json.dumps(request.acl_groups),
+            )
+            db.add(existing)
+        db.commit()
+
+    return {
+        "workspace_id": workspace_id,
+        "user_id": target_user.id,
+        "username": target_user.username,
+        "role": request.role,
+        "acl_groups": request.acl_groups,
+    }
+
+
+def inspect_hf_dataset_schema(
+    dataset_id: str,
+    config_name: Optional[str] = None,
+    split: str = "train",
+) -> dict[str, Any]:
+    """Peek at 1-2 rows of a Hugging Face dataset and auto-suggest text/metadata columns."""
+    from datasets import load_dataset
+
+    ds = (
+        load_dataset(dataset_id, config_name, split=split, streaming=True)
+        if config_name
+        else load_dataset(dataset_id, split=split, streaming=True)
+    )
+    sample_row = dict(next(iter(ds)))
+    columns = list(sample_row.keys())
+
+    preferred_text = ["text", "content", "summary", "comments", "body", "document", "section_1"]
+    suggested_text = next(
+        (c for c in preferred_text if c in columns),
+        max(columns, key=lambda c: len(str(sample_row.get(c, "")))),
+    )
+    suggested_meta = [c for c in columns if c != suggested_text][:5]
+
+    return {
+        "dataset_id": dataset_id,
+        "columns": columns,
+        "suggested_text_column": suggested_text,
+        "suggested_metadata_columns": suggested_meta,
+        "sample_preview": {k: str(v)[:160] for k, v in sample_row.items()},
+    }
+
+
+@router.post("/{workspace_id}/datasets/inspect")
+def inspect_dataset_endpoint(
+    workspace_id: int,
+    request: InspectDatasetRequest,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _require_member(db, workspace_id, current_user.id, admin_only=True)
+    try:
+        return inspect_hf_dataset_schema(
+            dataset_id=request.dataset_id,
+            config_name=request.config_name,
+            split=request.split,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Could not inspect dataset: {exc}") from exc
+
+
+def _stream_dataset_into_workspace(
+    workspace_id: int,
+    owner_id: int,
+    request_dict: dict[str, Any],
+) -> None:
+    """Background worker that streams a preset or custom HF dataset into the workspace."""
+    db = SessionLocal()
+    try:
+        preset = request_dict.get("preset") or "custom"
+        limit = int(request_dict.get("limit") or 500)
+        backend = get_vector_backend()
+
+        chunks_to_index: list[dict[str, Any]] = []
+        if preset == "uap_gov":
+            from pilotcore.benchmarking.ingest_uap_mystery import iter_reducto_ufocr
+
+            for ch in iter_reducto_ufocr(limit=limit):
+                ch["workspace_id"] = str(workspace_id)
+                ch["metadata"]["workspace_id"] = str(workspace_id)
+                chunks_to_index.append(ch)
+        elif preset == "nuforc":
+            from pilotcore.benchmarking.ingest_uap_mystery import iter_nuforc_records
+
+            for ch in iter_nuforc_records(limit=limit):
+                ch["workspace_id"] = str(workspace_id)
+                ch["metadata"]["workspace_id"] = str(workspace_id)
+                chunks_to_index.append(ch)
+        else:
+            from datasets import load_dataset
+
+            ds_id = request_dict.get("dataset_id")
+            if preset == "sec_edgar":
+                ds_id = ds_id or "eloukas/edgar-corpus"
+            elif preset == "wikipedia":
+                ds_id = ds_id or "wikimedia/wikipedia"
+                request_dict["config_name"] = request_dict.get("config_name") or "20231101.en"
+
+            cfg = request_dict.get("config_name")
+            split = request_dict.get("split") or "train"
+            text_col = request_dict.get("text_column") or "text"
+            meta_cols = request_dict.get("metadata_columns") or []
+
+            ds = (
+                load_dataset(ds_id, cfg, split=split, streaming=True)
+                if cfg
+                else load_dataset(ds_id, split=split, streaming=True)
+            )
+            for idx, row in enumerate(ds):
+                if idx >= limit:
+                    break
+                text = str(row.get(text_col) or "").strip()
+                if not text:
+                    continue
+                doc_id = f"hf_{uuid.uuid5(uuid.NAMESPACE_DNS, f'{workspace_id}:{ds_id}:{idx}')}"
+                meta = {k: row.get(k) for k in meta_cols if row.get(k) is not None}
+                meta["workspace_id"] = str(workspace_id)
+                chunks_to_index.append(
+                    {
+                        "document_id": doc_id,
+                        "chunk_id": f"{doc_id}_c0",
+                        "text": text[:4000],
+                        "source": f"{ds_id}#{idx}",
+                        "page": 1,
+                        "workspace_id": str(workspace_id),
+                        "metadata": meta,
+                    }
+                )
+
+        if not chunks_to_index:
+            return
+
+        # Batch embed & upsert into workspace vector backend
+        batch_sz = 128
+        for i in range(0, len(chunks_to_index), batch_sz):
+            batch = chunks_to_index[i : i + batch_sz]
+            embs = get_embeddings_batch([c["text"] for c in batch])
+            backend.upsert_chunks(
+                user_id=None if isinstance(backend, QdrantBackend) else owner_id,
+                chunks=batch,
+                embeddings=embs,
+            )
+
+        # Record summary Document entry in Postgres for UI visibility
+        doc_row = Document(
+            owner_id=owner_id,
+            workspace_id=workspace_id,
+            filename=f"Dataset Stream: {request_dict.get('dataset_id') or preset} ({len(chunks_to_index)} chunks)",
+            filepath=f"hf://{request_dict.get('dataset_id') or preset}",
+            file_size=sum(len(c["text"]) for c in chunks_to_index),
+            chunk_count=len(chunks_to_index),
+            status="processed",
+        )
+        db.add(doc_row)
+        db.commit()
+    except Exception as exc:
+        print(f"[CorpusDatasetIngest] Error in workspace {workspace_id}: {exc}")
+    finally:
+        db.close()
+
+
+@router.post("/{workspace_id}/datasets/ingest")
+def ingest_dataset_endpoint(
+    workspace_id: int,
+    request: IngestDatasetRequest,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _require_member(db, workspace_id, current_user.id, admin_only=True)
+    if request.preset == "custom" and not request.dataset_id:
+        raise HTTPException(status_code=400, detail="dataset_id is required for custom preset.")
+
+    _DATASET_EXECUTOR.submit(
+        _stream_dataset_into_workspace,
+        workspace_id,
+        current_user.id,
+        request.model_dump(),
+    )
+    return {
+        "status": "queued",
+        "workspace_id": workspace_id,
+        "preset": request.preset,
+        "dataset_id": request.dataset_id,
+        "limit": request.limit,
+    }
+
