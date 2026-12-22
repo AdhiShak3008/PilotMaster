@@ -10,7 +10,10 @@ export default function CorpusAdminModal({
   onWorkspacesUpdated,
   onDocumentsRefresh,
 }) {
-  const [tab, setTab] = useState("datasets"); // "datasets" | "members" | "discover" | "create"
+  const persona = localStorage.getItem("pilotmaster_persona") || "normal";
+  const isWorkspaceAdmin = activeWorkspace?.role === "admin" && persona !== "member";
+  const canCreateWorkspace = persona === "admin" || (persona !== "member" && activeWorkspace?.role === "admin");
+  const [tab, setTab] = useState(isWorkspaceAdmin ? "datasets" : "discover"); // "datasets" | "members" | "discover" | "create"
   const [newWsName, setNewWsName] = useState("");
   const [newWsVisibility, setNewWsVisibility] = useState("private");
   const [creatingWs, setCreatingWs] = useState(false);
@@ -283,10 +286,14 @@ export default function CorpusAdminModal({
 
         <div style={{ display: "flex", gap: "8px", marginBottom: "16px" }}>
           {[
-            { id: "datasets", label: "Connect Dataset" },
-            { id: "members", label: `Members & ACLs${pendingRequests.length ? ` (${pendingRequests.length})` : ""}` },
+            ...(isWorkspaceAdmin
+              ? [
+                  { id: "datasets", label: "Connect Dataset" },
+                  { id: "members", label: `Members & ACLs${pendingRequests.length ? ` (${pendingRequests.length})` : ""}` },
+                ]
+              : []),
             { id: "discover", label: "Discover" },
-            { id: "create", label: "+ New Workspace" },
+            ...(canCreateWorkspace ? [{ id: "create", label: "+ New Workspace" }] : []),
           ].map((t) => (
             <button
               key={t.id}

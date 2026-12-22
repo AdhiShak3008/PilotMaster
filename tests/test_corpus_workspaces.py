@@ -116,14 +116,23 @@ class TestCorpusWorkspaces(unittest.TestCase):
         db.refresh(admin)
         db.refresh(alice)
 
+        # Alice (free plan) cannot create a Corpus Workspace
+        with self.assertRaises(HTTPException) as free_ctx:
+            create_workspace(
+                CreateWorkspaceRequest(name="Unauthorized Org", mode="corpus", visibility="public"),
+                current_user=SimpleNamespace(id=alice.id, plan="free", email="alice@test.com"),
+                db=db,
+            )
+        self.assertEqual(free_ctx.exception.status_code, 403)
+
         ws_pub = create_workspace(
             CreateWorkspaceRequest(name="Public Research", mode="corpus", visibility="public"),
-            current_user=SimpleNamespace(id=admin.id),
+            current_user=SimpleNamespace(id=admin.id, plan="pro", email="admin1@test.com"),
             db=db,
         )
         ws_priv = create_workspace(
             CreateWorkspaceRequest(name="Private Finance", mode="corpus", visibility="private"),
-            current_user=SimpleNamespace(id=admin.id),
+            current_user=SimpleNamespace(id=admin.id, plan="pro", email="admin1@test.com"),
             db=db,
         )
 

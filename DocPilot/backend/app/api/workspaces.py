@@ -173,6 +173,15 @@ def create_workspace(
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if request.mode == "corpus":
+        user_plan = getattr(current_user, "plan", "free")
+        user_email = getattr(current_user, "email", "")
+        if user_plan != "pro" or user_email == "corpus_member@pilotmaster.ai":
+            raise HTTPException(
+                status_code=403,
+                detail="Corpus Admin (Pro plan) privileges required to create a Corpus Workspace.",
+            )
+
     slug = _slugify(request.name)
     with acquire_workspace_lock(f"create_ws:{slug}"):
         existing = db.query(Workspace).filter(Workspace.slug == slug).first()
