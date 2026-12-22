@@ -53,6 +53,9 @@ PilotMaster is an end-to-end platform for building, debugging, evaluating, bench
 - [11 Multi-Select Query Enhancement Suite](#11-multi-select-query-enhancement-suite)
 - [Supported Models](#supported-models)
 - [Evaluation Framework](#evaluation-framework)
+- [10M+ Scale & Production Architecture](#10m-scale--production-architecture)
+- [Corpus Workspaces & Access Control](#corpus-workspaces--access-control)
+- [Zero-OCR Investigative Archive Mode](#zero-ocr-investigative-archive-mode)
 - [Current Features](#current-features)
 - [Research Directions](#research-directions)
 - [Roadmap](#roadmap)
@@ -780,14 +783,46 @@ PilotMaster evaluates:
 
 ---
 
+# 10M+ Scale & Production Architecture
+
+PilotMaster has been recently upgraded from a local-only FAISS prototype into a horizontally scalable RAG architecture engineered for **10M+ documents (50M–200M+ chunks)**:
+
+- **Pluggable `VectorStoreBackend` (`pilotcore/retrieval/backends/`):** Preserves `VECTOR_BACKEND=faiss` for lightweight local development while introducing `QdrantBackend` with sharding (`shard_number=4–8`), `on_disk=True` memory-mapped vectors and HNSW graphs, and configurable quantization (`Float32`, `SQ8`, `BQ` with `oversampling=4.0` + Cross-Encoder rescoring).
+- **Native Qdrant Hybrid RRF (Zero `bm25.pkl` OOM):** Uses named `"dense"` + `"sparse"` (`Modifier.IDF`, deterministic CRC32 BM25-TF) vectors with native `Prefetch` + `FusionQuery(Fusion.RRF)` and HNSW-aware `user_id`/`workspace_id`/`acl_groups` pre-filtering.
+- **Database Pooling & >90% Postgres Footprint Reduction:** Replaces `NullPool` with SQLAlchemy `QueuePool(20+20)` in DocPilot, adds `psycopg_pool.ConnectionPool` in TracePilot, and stops duplicating `chunks_json` in PostgreSQL when `VECTOR_BACKEND=qdrant`.
+- **Non-Blocking Asynchronous Telemetry:** `emit_event` and `_emit_trace` dispatch through a bounded `queue.Queue(10000)` daemon worker (`0.5s` timeout, drop-on-full backpressure) with `<1 ms` P99 overhead.
+- **Cluster & Durable Ingestion Workers:** Includes `docker-compose.yml` (10 GB RAM cap for 16 GB local machines) and `docker-compose.cluster.yml` (3-node Qdrant cluster, PostgreSQL 16, Redis 7 AOF, API & ARQ/Redis ingestion worker replicas with deterministic `uuid5` crash-recovery idempotency).
+- **Scale Benchmarking & Tail Latency:** `quantization_benchmark.py` (Recall@10, NDCG@10, RAM/Disk), `stress_test.py` (shard scatter-gather, ACL pre-filtering, Day-2 churn), `run_10m_suite.py`, and `GET /tracepilot/analytics/latency` (P50/P95/P99).
+
+---
+
+# Corpus Workspaces & Access Control
+
+- **3-Path Access Gate (`OpeningLanding.jsx` & `POST /docpilot/auth/demo?persona=normal|member|admin`):** Enter as a **Normal User** (3-doc personal limit), **Corpus Member** (shared org chat & unlimited uploads), or **Corpus Admin** (workspaces, ACLs, and dataset connectors).
+- **Normal vs. Corpus Mode (`Dashboard.jsx`):** Switch between personal and shared org workspaces inside both Production and Experimental modes, with batched `async_ingest=true` UI uploads (`25` files/batch), SHA-256 duplicate-file skipping, and DiffWeave-style Redis `SET NX EX` workspace mutexes.
+- **Visibility, Follow & Approval Workflows (`workspaces.py`, `CorpusAdminModal.jsx`):** Supports `public` (1-click **+ Follow**) and `private` (**Request Access** → Admin **Approve / Reject** queue) workspaces, user search, and `acl_groups` enforcement on `POST /docpilot/chat/ask`.
+- **No-Code Hugging Face Dataset Connector:** Corpus Admins can stream curated presets (`SEC 10-K`, `UAP Gov`, `NUFORC`, `Wikipedia`) or paste any custom Hugging Face dataset ID to auto-inspect columns and stream directly into the workspace.
+- **Map-Reduce Corpus Synthesis (`corpus_synthesis.py`):** Toggled in DocPilot's chat bar to retrieve up to 40 chunks, extract facts/numbers in token-safe batches, and synthesize a single citation-backed report across large document sets.
+
+---
+
+# Zero-OCR Investigative Archive Mode
+
+- **Isolated Archive (`docpilot_uap_archive`):** Dedicated Qdrant hybrid collection (`768`-dim `BQ` + `on_disk=True`) with indexed metadata (`source_corpus`, `agency`, `filename`, `country`, `state`, integer `year`).
+- **Two-Source Zero-OCR Ingester (`pilotcore/benchmarking/ingest_uap_mystery.py`):** Parses pre-OCR'd `reducto/ufocr` JSON records (`dept_of_war/` & `fbi/`) and streams NUFORC witness logs (`jason1966/NUFORC_ufo-sightings`) with deterministic `uuid5` IDs and HNSW pause/restore.
+- **Detective QnA (`POST /docpilot/investigative/ask`):** Pre-filtered Hybrid RRF + CrossEncoder reranking with a citation-locked detective prompt (`[agency | filename | page]` and `[nuforc_mufon | doc_id | state/year]`).
+
+---
+
 # Current Features
 
 ## Retrieval & Ingestion
-- Dense Retrieval (FAISS)
-- BM25 Retrieval (Okapi)
-- Hybrid Retrieval (Dense + BM25 + RRF)
-- Cross-Encoder Reranking (MiniLM, TinyBERT, BGE Large, BGE M3, FlashRank, Cohere)
+- Pluggable Vector Backends: **FAISS** (local default) and **Qdrant** (sharded, `on_disk=True` mmap, SQ8/BQ quantization, native `Prefetch` + `Fusion.RRF`)
+- Dense, BM25/Sparse, Hybrid + RRF, and Cross-Encoder Reranking (MiniLM, TinyBERT, BGE Large, BGE M3)
 - **7-Strategy Chunking**: Parent-Child, Contextual Chunking, Structure-Aware, Recursive, Fixed Window, Token-Based, Semantic Similarity
+- **Map-Reduce Corpus Synthesis** (40-chunk wide retrieval + token-safe batched synthesis)
+- **Batched Async Ingestion** (`async_ingest=true`, Redis/ARQ durable workers, SHA-256 deduplication, deterministic `uuid5` chunk IDs)
+- **Lazy ML Model Loading & Background Warmup** (`<1s` server cold-start)
 
 ## Memory & Continuity
 - **Short-Term Conversational Working Memory**: Active session sliding-window buffer with automatic sub-second query condensation and coreference resolution.
@@ -872,8 +907,9 @@ Observation:
 | :--- | :--- |
 | **Frontend** | React 18, Vite, Vanilla CSS Design System, Responsive Glassmorphism |
 | **Backend** | FastAPI, Python 3.10+, Uvicorn, Pydantic v2 |
-| **Database** | Neon Distributed PostgreSQL, SQLAlchemy |
-| **Vector Engine** | FAISS, NumPy, SentenceTransformers (`all-mpnet-base-v2`) |
+| **Database** | Neon Distributed PostgreSQL, SQLAlchemy (`QueuePool`), `psycopg_pool` |
+| **Vector Engine** | Qdrant (Sharded HNSW, `on_disk` mmap, SQ8/BQ, Sparse IDF), FAISS, SentenceTransformers (`all-mpnet-base-v2`) |
+| **Queue & Cache** | Redis 7 (ARQ Ingestion Workers, Distributed `SET NX EX` Mutex) |
 | **Lexical Engine** | Rank-BM25 (BM25Okapi) |
 | **Reranker** | Cross-Encoder (`ms-marco-MiniLM-L-6-v2`) |
 | **LLM Inference** | Groq Hardware Acceleration (OpenAI OSS, Qwen, DeepSeek) |
@@ -907,6 +943,22 @@ pip install -e .
 
 # Start backend server
 uvicorn main:app --reload --port 8000
+```
+
+## Optional: Local Qdrant, 10M Benchmarks & Investigative Archive
+
+```bash
+# Start single-node Qdrant (10 GB RAM cap) or full multi-node cluster
+docker compose up -d qdrant
+# or for multi-node cluster (3 Qdrant nodes + Postgres + Redis + workers):
+# docker compose -f docker-compose.cluster.yml up -d
+
+# Run unified 10M+ quantization & stress-test suite
+python -m pilotcore.benchmarking.run_10m_suite --preset cohere-wikipedia --max-vectors 100000
+
+# Ingest Zero-OCR UAP Investigative Archive
+python -m pilotcore.benchmarking.ingest_uap_mystery --source gov
+python -m pilotcore.benchmarking.ingest_uap_mystery --source nuforc --limit 2000
 ```
 
 ## Frontend
