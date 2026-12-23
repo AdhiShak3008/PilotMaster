@@ -86,6 +86,8 @@ def run_corpus_synthesis(
     max_chars_per_batch: int = 4500,
     llm_fn: Optional[Callable[[str, str, str], str]] = None,
     retrieve_fn: Optional[Callable] = None,
+    archive: Optional[str] = None,
+    archive_filters: Optional[dict] = None,
 ) -> dict:
     """
     Map-Reduce Corpus Synthesis:
@@ -99,10 +101,18 @@ def run_corpus_synthesis(
 
     strategy = getattr(experiment_config, "retrieval_method", "vector") or "vector"
     ret_fn = retrieve_fn or retrieve
-    retrieval_result = ret_fn(
+    from pilotcore.retrieval.backends.qdrant_backend import UAP_ARCHIVE_COLLECTION
+
+    acl_groups_filter = (archive_filters or {}).get("acl_groups")
+    effective_user_id = (
+        None
+        if (archive == "uap" or (archive_filters and archive_filters.get("workspace_id")))
+        else user_id
+    )
+    ret_kwargs = dict(
         strategy=strategy,
         query=query,
-        user_id=user_id,
+        user_id=effective_user_id,
         source=source,
         document_ids=document_ids,
         trace_id=trace_id,
@@ -110,6 +120,13 @@ def run_corpus_synthesis(
         top_k=top_k,
         experiment_config=experiment_config,
     )
+    if retrieve_fn is None:
+        ret_kwargs.update(
+            acl_groups=acl_groups_filter,
+            collection_name=UAP_ARCHIVE_COLLECTION if archive == "uap" else None,
+            extra_filters=archive_filters,
+        )
+    retrieval_result = ret_fn(**ret_kwargs)
 
     chunks = getattr(retrieval_result, "retrieved_chunks", []) or []
     if not chunks:
@@ -168,7 +185,7 @@ def run_corpus_synthesis(
         f"{combined_notes}\n\n"
         "Synthesize the final structured answer:"
     )
-    final_answer = call_llm(reduce_system, reduce_user, reduce_model)
+    final_answer = call_llm(reduce_system, reduce_user, reduce_model) or combined_notes[:2000]
 
     sources = []
     seen = set()

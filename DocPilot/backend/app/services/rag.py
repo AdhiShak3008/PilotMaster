@@ -72,6 +72,8 @@ def ask_question(
             document_ids=document_ids,
             model_name=model_name,
             experiment_config=config,
+            archive=archive,
+            archive_filters=archive_filters,
         )
 
     trace = run_pipeline(

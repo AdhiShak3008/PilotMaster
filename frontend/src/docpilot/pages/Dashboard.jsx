@@ -987,12 +987,12 @@ let _cachedModels = null;
         };
         return u;
       });
-    } catch {
+    } catch (err) {
       setMessages((prev) => {
         const u = [...prev];
         u[u.length - 1] = {
           role: "assistant",
-          content: "I encountered an error connecting to the retrieval engine.",
+          content: `I encountered an error connecting to the retrieval engine.${err?.message ? ` (${err.message})` : ""}`,
           timestamp: new Date().toISOString(),
         };
         return u;
