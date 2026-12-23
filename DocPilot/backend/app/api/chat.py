@@ -110,12 +110,30 @@ def ask(
         if parsed_acls and "all" not in parsed_acls:
             workspace_acl_groups = parsed_acls
 
+    effective_document_ids = query.document_ids
+    if query.workspace_id is not None and effective_document_ids:
+        from DocPilot.backend.app.models.document import Document
+
+        doc_rows = (
+            db.query(Document.id, Document.filepath)
+            .filter(
+                Document.workspace_id == query.workspace_id,
+                Document.id.in_(effective_document_ids),
+            )
+            .all()
+        )
+        non_stream_ids = [
+            row.id for row in doc_rows if not (row.filepath or "").startswith("hf://")
+        ]
+        # Streamed HF datasets store per-record document_ids in Qdrant rather than the summary Document.id
+        effective_document_ids = non_stream_ids if non_stream_ids else None
+
     try:
         rag_response = ask_question(
             question=query.question,
             user_id=current_user.id,
             source=query.source,
-            document_ids=query.document_ids,
+            document_ids=effective_document_ids,
             model_name=query.model_name,
             retrieval_strategy=query.retrieval_strategy,
             reranker=query.reranker,

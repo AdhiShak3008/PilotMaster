@@ -716,6 +716,13 @@ let _cachedModels = null;
         setSelectedDocumentIds(formatted.map((d) => d.document_id));
         setSource(
           formatted.length === 1
+            ? formatted[0].filename
+            : formatted.length > 1
+            ? `${formatted.length} documents`
+            : ""
+        );
+        setSource(
+          formatted.length === 1
             ? cleanDocName(formatted[0].filename)
             : `${formatted.length} documents`
         );
@@ -814,6 +821,13 @@ let _cachedModels = null;
         }));
         setDocuments(formatted);
         setSelectedDocumentIds(formatted.map((d) => d.document_id));
+        setSource(
+          formatted.length === 1
+            ? formatted[0].filename
+            : formatted.length > 1
+            ? `${formatted.length} documents`
+            : ""
+        );
       }
     } catch {
       // ignore
@@ -941,7 +955,9 @@ let _cachedModels = null;
         synthesis_mode: synthesisMode,
         workspace_id: corpusMode && activeWorkspace?.id ? activeWorkspace.id : null,
         document_ids:
-          selectedDocumentIds && selectedDocumentIds.length > 0
+          selectedDocumentIds &&
+          selectedDocumentIds.length > 0 &&
+          selectedDocumentIds.length < documents.length
             ? selectedDocumentIds
             : null,
       };

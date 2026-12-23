@@ -52,15 +52,21 @@ def generate_response(
                 max_tokens=max_tok,
             )
             used_model = model_id
+            candidate = (completion.choices[0].message.content or "").strip()
+            if not candidate:
+                print(f"Warning: Model '{model_id}' returned empty content. Trying next fallback...")
+                completion = None
+                continue
             break
         except Exception as e:
             print(f"Warning: Model '{model_id}' failed with error: {e}. Trying next fallback...")
+            completion = None
             continue
 
     if completion is None:
-        raise RuntimeError("All Groq generation model fallbacks failed. Check API key or rate limits.")
+        raise RuntimeError("All Groq generation model fallbacks failed or returned empty responses. Check API key or rate limits.")
 
-    response = completion.choices[0].message.content
+    response = (completion.choices[0].message.content or "").strip()
 
     trace.final_response = response
 
