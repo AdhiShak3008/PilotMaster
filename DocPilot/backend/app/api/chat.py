@@ -112,8 +112,6 @@ def ask(
 
     effective_document_ids = query.document_ids
     if query.workspace_id is not None and effective_document_ids:
-        from DocPilot.backend.app.models.document import Document
-
         doc_rows = (
             db.query(Document.id, Document.filepath)
             .filter(
