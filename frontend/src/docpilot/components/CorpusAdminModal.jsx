@@ -34,7 +34,25 @@ export default function CorpusAdminModal({
   const [limit, setLimit] = useState(500);
   const [schemaPreview, setSchemaPreview] = useState(null);
   const [statusMsg, setStatusMsg] = useState("");
+  const [ingestProgress, setIngestProgress] = useState(null);
   const [busy, setBusy] = useState(false);
+
+  const pollIngestStatus = async (wsId) => {
+    if (!wsId) return;
+    try {
+      const st = await apiRequest(`/workspaces/${wsId}/datasets/status`);
+      if (st && st.status) {
+        setIngestProgress((prev) => {
+          if (prev?.status === "running" && st.status === "completed") {
+            onDocumentsRefresh?.();
+          }
+          return st;
+        });
+      }
+    } catch {
+      // ignore
+    }
+  };
 
   const loadDiscover = async () => {
     try {
@@ -59,7 +77,14 @@ export default function CorpusAdminModal({
         if (Array.isArray(data)) setPendingRequests(data);
       })
       .catch(() => setPendingRequests([]));
+    pollIngestStatus(activeWorkspace.id);
   }, [open, activeWorkspace]);
+
+  useEffect(() => {
+    if (!open || !activeWorkspace?.id || ingestProgress?.status !== "running") return;
+    const id = setInterval(() => pollIngestStatus(activeWorkspace.id), 1500);
+    return () => clearInterval(id);
+  }, [open, activeWorkspace?.id, ingestProgress?.status]);
 
   if (!open) return null;
 
@@ -224,7 +249,15 @@ export default function CorpusAdminModal({
         limit: Number(limit) || 500,
       });
       setStatusMsg(`Streaming ingestion queued (${res.limit} records) into "${activeWorkspace.name}".`);
-      setTimeout(() => onDocumentsRefresh?.(), 3000);
+      setIngestProgress({
+        status: "running",
+        phase: "streaming",
+        percent: 5,
+        processed: 0,
+        total: res.limit,
+        message: `Streaming up to ${res.limit} records from Hugging Face...`,
+      });
+      setTimeout(() => pollIngestStatus(activeWorkspace.id), 1000);
     } catch (err) {
       setStatusMsg(err.message || "Failed to start ingestion (Corpus Admin required).");
     } finally {
@@ -327,6 +360,47 @@ export default function CorpusAdminModal({
             }}
           >
             {statusMsg}
+          </div>
+        )}
+
+        {ingestProgress && ingestProgress.status !== "idle" && (
+          <div
+            style={{
+              padding: "10px 12px",
+              borderRadius: "8px",
+              background: "rgba(15, 23, 42, 0.9)",
+              border:
+                ingestProgress.status === "error"
+                  ? "1px solid rgba(239, 68, 68, 0.45)"
+                  : ingestProgress.status === "completed"
+                  ? "1px solid rgba(16, 185, 129, 0.45)"
+                  : "1px solid rgba(59, 130, 246, 0.35)",
+              marginBottom: "12px",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", marginBottom: "6px" }}>
+              <span style={{ color: "#e2e8f0", fontWeight: 600 }}>
+                {ingestProgress.message || "Processing..."}
+              </span>
+              <span style={{ color: "#93c5fd", fontWeight: 700 }}>
+                {ingestProgress.percent ?? 0}%
+              </span>
+            </div>
+            <div style={{ width: "100%", height: "7px", borderRadius: "999px", background: "rgba(255,255,255,0.08)", overflow: "hidden" }}>
+              <div
+                style={{
+                  width: `${Math.min(100, Math.max(0, ingestProgress.percent || 0))}%`,
+                  height: "100%",
+                  background:
+                    ingestProgress.status === "error"
+                      ? "#ef4444"
+                      : ingestProgress.status === "completed"
+                      ? "#10b981"
+                      : "linear-gradient(90deg, #3b82f6, #8b5cf6)",
+                  transition: "width 0.35s ease",
+                }}
+              />
+            </div>
           </div>
         )}
 

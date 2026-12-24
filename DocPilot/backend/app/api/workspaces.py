@@ -30,6 +30,18 @@ router = APIRouter()
 _DATASET_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="corpus-dataset")
 _LOCAL_LOCKS: set[str] = set()
 _LOCAL_LOCK_GUARD = threading.Lock()
+_INGEST_PROGRESS: dict[int, dict[str, Any]] = {}
+_PROGRESS_LOCK = threading.Lock()
+
+
+def _set_ingest_progress(workspace_id: int, **fields: Any) -> None:
+    with _PROGRESS_LOCK:
+        cur = _INGEST_PROGRESS.get(
+            workspace_id,
+            {"status": "idle", "phase": "idle", "percent": 0, "processed": 0, "total": 0, "message": ""},
+        )
+        cur.update(fields)
+        _INGEST_PROGRESS[workspace_id] = cur
 
 
 @contextmanager
@@ -581,6 +593,15 @@ def _stream_dataset_into_workspace(
     try:
         preset = request_dict.get("preset") or "custom"
         limit = int(request_dict.get("limit") or 500)
+        _set_ingest_progress(
+            workspace_id,
+            status="running",
+            phase="streaming",
+            percent=5,
+            processed=0,
+            total=limit,
+            message=f"Streaming up to {limit:,} records from Hugging Face...",
+        )
         backend = get_vector_backend()
 
         chunks_to_index: list[dict[str, Any]] = []
@@ -640,11 +661,31 @@ def _stream_dataset_into_workspace(
                 )
 
         if not chunks_to_index:
+            _set_ingest_progress(
+                workspace_id,
+                status="completed",
+                phase="done",
+                percent=100,
+                processed=0,
+                total=0,
+                message="No non-empty records found in dataset.",
+            )
             return
+
+        total_chunks = len(chunks_to_index)
+        _set_ingest_progress(
+            workspace_id,
+            status="running",
+            phase="indexing",
+            percent=15,
+            processed=0,
+            total=total_chunks,
+            message=f"Embedding & indexing 0 / {total_chunks:,} chunks...",
+        )
 
         # Batch embed & upsert into workspace vector backend
         batch_sz = 128
-        for i in range(0, len(chunks_to_index), batch_sz):
+        for i in range(0, total_chunks, batch_sz):
             batch = chunks_to_index[i : i + batch_sz]
             embs = get_embeddings_batch([c["text"] for c in batch])
             backend.upsert_chunks(
@@ -652,23 +693,65 @@ def _stream_dataset_into_workspace(
                 chunks=batch,
                 embeddings=embs,
             )
+            done = min(i + len(batch), total_chunks)
+            pct = min(99, 15 + int(85 * done / total_chunks))
+            _set_ingest_progress(
+                workspace_id,
+                status="running",
+                phase="indexing",
+                percent=pct,
+                processed=done,
+                total=total_chunks,
+                message=f"Embedding & indexing {done:,} / {total_chunks:,} chunks...",
+            )
 
         # Record summary Document entry in Postgres for UI visibility
         doc_row = Document(
             owner_id=owner_id,
             workspace_id=workspace_id,
-            filename=f"Dataset Stream: {request_dict.get('dataset_id') or preset} ({len(chunks_to_index)} chunks)",
+            filename=f"Dataset Stream: {request_dict.get('dataset_id') or preset} ({total_chunks} chunks)",
             filepath=f"hf://{request_dict.get('dataset_id') or preset}",
             file_size=sum(len(c["text"]) for c in chunks_to_index),
-            chunk_count=len(chunks_to_index),
+            chunk_count=total_chunks,
             status="processed",
         )
         db.add(doc_row)
         db.commit()
+        _set_ingest_progress(
+            workspace_id,
+            status="completed",
+            phase="done",
+            percent=100,
+            processed=total_chunks,
+            total=total_chunks,
+            message=f"Completed! Indexed {total_chunks:,} chunks into workspace.",
+        )
     except Exception as exc:
         print(f"[CorpusDatasetIngest] Error in workspace {workspace_id}: {exc}")
+        _set_ingest_progress(
+            workspace_id,
+            status="error",
+            phase="error",
+            message=f"Ingestion failed: {exc}",
+        )
     finally:
         db.close()
+
+
+@router.get("/{workspace_id}/datasets/status")
+def get_dataset_ingest_status(
+    workspace_id: int,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _require_member(db, workspace_id, current_user.id, admin_only=False)
+    with _PROGRESS_LOCK:
+        return dict(
+            _INGEST_PROGRESS.get(
+                workspace_id,
+                {"status": "idle", "phase": "idle", "percent": 0, "processed": 0, "total": 0, "message": ""},
+            )
+        )
 
 
 @router.post("/{workspace_id}/datasets/ingest")
