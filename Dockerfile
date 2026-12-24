@@ -15,7 +15,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY requirements.txt .
 
-RUN pip install --no-cache-dir --default-timeout=120 --retries 5 --index-url https://download.pytorch.org/whl/cpu torch==2.10.0 \
+RUN pip install --no-cache-dir --default-timeout=120 --retries 5 --index-url https://download.pytorch.org/whl/cpu torch==2.10.0 torchvision==0.25.0 \
     && pip install --no-cache-dir --default-timeout=120 --retries 5 -r requirements.txt
 
 COPY . .
