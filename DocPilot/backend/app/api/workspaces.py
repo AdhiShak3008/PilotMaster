@@ -533,19 +533,38 @@ def add_or_update_member(
     }
 
 
+def _load_hf_stream(
+    dataset_id: str,
+    config_name: Optional[str] = None,
+    split: str = "train",
+):
+    """Stream an HF dataset, falling back to auto-converted Parquet if legacy scripts are blocked."""
+    from datasets import load_dataset
+
+    kwargs = {"split": split, "streaming": True}
+    try:
+        return (
+            load_dataset(dataset_id, config_name, **kwargs)
+            if config_name
+            else load_dataset(dataset_id, **kwargs)
+        )
+    except Exception as exc:
+        if "Dataset scripts" in str(exc) or "trust_remote_code" in str(exc):
+            return (
+                load_dataset(dataset_id, config_name, revision="refs/convert/parquet", **kwargs)
+                if config_name
+                else load_dataset(dataset_id, revision="refs/convert/parquet", **kwargs)
+            )
+        raise
+
+
 def inspect_hf_dataset_schema(
     dataset_id: str,
     config_name: Optional[str] = None,
     split: str = "train",
 ) -> dict[str, Any]:
     """Peek at 1-2 rows of a Hugging Face dataset and auto-suggest text/metadata columns."""
-    from datasets import load_dataset
-
-    ds = (
-        load_dataset(dataset_id, config_name, split=split, streaming=True)
-        if config_name
-        else load_dataset(dataset_id, split=split, streaming=True)
-    )
+    ds = _load_hf_stream(dataset_id, config_name=config_name, split=split)
     sample_row = dict(next(iter(ds)))
     columns = list(sample_row.keys())
 
@@ -634,11 +653,7 @@ def _stream_dataset_into_workspace(
             text_col = request_dict.get("text_column") or "text"
             meta_cols = request_dict.get("metadata_columns") or []
 
-            ds = (
-                load_dataset(ds_id, cfg, split=split, streaming=True)
-                if cfg
-                else load_dataset(ds_id, split=split, streaming=True)
-            )
+            ds = _load_hf_stream(ds_id, config_name=cfg, split=split)
             for idx, row in enumerate(ds):
                 if idx >= limit:
                     break
