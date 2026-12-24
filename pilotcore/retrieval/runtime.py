@@ -15,6 +15,7 @@ from pilotcore.retrieval.reranker import rerank_chunks
 from pilotcore.retrieval.multi_query import (
     generate_queries,
 )
+from pilotcore.schemas.retrieval import RetrievalResult
 
 
 def deduplicate_chunks(chunks):
