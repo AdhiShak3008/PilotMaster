@@ -58,4 +58,11 @@ def root():
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    versions = {}
+    for pkg in ("torch", "transformers", "huggingface_hub", "sentence_transformers", "pyarrow", "numpy"):
+        try:
+            mod = __import__(pkg)
+            versions[pkg] = getattr(mod, "__version__", "unknown")
+        except Exception as exc:
+            versions[pkg] = f"err:{exc}"
+    return {"status": "ok", "versions": versions}

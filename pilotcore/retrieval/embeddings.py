@@ -54,6 +54,19 @@ def get_embedding_model(model_name: str | None = None):
     if resolved not in _loaded_models:
         with _MODEL_LOCK:
             if resolved not in _loaded_models:
+                try:
+                    import torch  # noqa: F401
+                    from transformers import PreTrainedModel  # noqa: F401
+                except Exception as exc:
+                    import transformers
+                    import huggingface_hub
+                    detail = f"transformers={transformers.__version__}, hub={huggingface_hub.__version__}, torch={getattr(transformers.utils, 'is_torch_available', lambda: '?')()}"
+                    try:
+                        from transformers import modeling_utils  # noqa: F401
+                    except Exception as inner:
+                        raise ImportError(f"PreTrainedModel import failed ({detail}): {inner}") from exc
+                    raise ImportError(f"PreTrainedModel missing ({detail}): {exc}") from exc
+
                 from sentence_transformers import SentenceTransformer
 
                 device = _resolve_device()
