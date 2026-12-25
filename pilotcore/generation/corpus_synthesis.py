@@ -48,7 +48,7 @@ def _default_llm_call(system_prompt: str, user_prompt: str, model_id: str) -> st
                     {"role": "user", "content": user_prompt},
                 ],
                 temperature=0.1,
-                max_tokens=2048,
+                max_tokens=4096,
             )
             content = (completion.choices[0].message.content or "").strip()
             if content:
@@ -88,6 +88,7 @@ def run_corpus_synthesis(
     retrieve_fn: Optional[Callable] = None,
     archive: Optional[str] = None,
     archive_filters: Optional[dict] = None,
+    chat_history: Optional[list] = None,
 ) -> dict:
     """
     Map-Reduce Corpus Synthesis:
@@ -101,6 +102,19 @@ def run_corpus_synthesis(
 
     strategy = getattr(experiment_config, "retrieval_method", "vector") or "vector"
     ret_fn = retrieve_fn or retrieve
+
+    retrieval_query = query
+    if chat_history:
+        q_lower = query.lower()
+        is_followup = any(
+            kw in q_lower
+            for kw in ("same question", "above", "previous", "that", "those", "it ", "them", "rephrase", "paragraph")
+        )
+        if is_followup:
+            prior_users = [m.get("content", "") for m in chat_history if m.get("role") == "user" and m.get("content")]
+            if prior_users:
+                retrieval_query = f"{prior_users[-1]} ({query})"
+
     from pilotcore.retrieval.backends import QdrantBackend, get_vector_backend
     from pilotcore.retrieval.backends.qdrant_backend import UAP_ARCHIVE_COLLECTION
 
@@ -119,7 +133,7 @@ def run_corpus_synthesis(
             effective_user_id = ws_key if load_user_documents(ws_key) else user_id
     ret_kwargs = dict(
         strategy=strategy,
-        query=query,
+        query=retrieval_query,
         user_id=effective_user_id,
         source=source,
         document_ids=document_ids,
@@ -188,10 +202,11 @@ def run_corpus_synthesis(
         f"### Batch {i + 1} Notes\n{note}" for i, note in enumerate(map_notes) if note.strip()
     )
     reduce_user = (
-        f"User Request: {query}\n\n"
-        f"Extracted Notes Across {len(chunks)} Chunks ({len(batches)} Batches):\n"
+        f"User Request: {query}\n"
+        + (f"Original Topic Context: {retrieval_query}\n" if retrieval_query != query else "")
+        + f"\nExtracted Notes Across {len(chunks)} Chunks ({len(batches)} Batches):\n"
         f"{combined_notes}\n\n"
-        "Synthesize the final structured answer:"
+        "Synthesize the final structured answer (complete all sentences and sections cleanly):"
     )
     final_answer = call_llm(reduce_system, reduce_user, reduce_model) or combined_notes[:2000]
 

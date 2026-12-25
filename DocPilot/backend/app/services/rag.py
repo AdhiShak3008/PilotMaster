@@ -74,6 +74,7 @@ def ask_question(
             experiment_config=config,
             archive=archive,
             archive_filters=archive_filters,
+            chat_history=chat_history,
         )
 
     trace = run_pipeline(
