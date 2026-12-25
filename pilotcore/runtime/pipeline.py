@@ -132,13 +132,27 @@ def run_pipeline(
         if transform_state.hypothetical_document and query_variant == transform_state.current_query:
             search_text = transform_state.hypothetical_document
 
+        from pilotcore.retrieval.backends import QdrantBackend, get_vector_backend
         from pilotcore.retrieval.backends.qdrant_backend import UAP_ARCHIVE_COLLECTION
 
         acl_groups_filter = (archive_filters or {}).get("acl_groups")
+        effective_backend = backend or get_vector_backend()
+        effective_user_id = user_id
+        if archive == "uap":
+            effective_user_id = None
+        elif archive_filters and archive_filters.get("workspace_id"):
+            if isinstance(effective_backend, QdrantBackend):
+                effective_user_id = None
+            else:
+                from pilotcore.retrieval.backends.faiss_backend import load_user_documents
+
+                ws_key = f"ws_{archive_filters['workspace_id']}"
+                effective_user_id = ws_key if load_user_documents(ws_key) else user_id
+
         result = retrieve(
             strategy=experiment_config.retrieval_method,
             query=search_text,
-            user_id=None if (archive == "uap" or (archive_filters and archive_filters.get("workspace_id"))) else user_id,
+            user_id=effective_user_id,
             source=source,
             document_ids=document_ids,
             acl_groups=acl_groups_filter,

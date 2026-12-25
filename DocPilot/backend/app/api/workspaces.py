@@ -704,7 +704,7 @@ def _stream_dataset_into_workspace(
             batch = chunks_to_index[i : i + batch_sz]
             embs = get_embeddings_batch([c["text"] for c in batch])
             backend.upsert_chunks(
-                user_id=None if isinstance(backend, QdrantBackend) else owner_id,
+                user_id=None if isinstance(backend, QdrantBackend) else f"ws_{workspace_id}",
                 chunks=batch,
                 embeddings=embs,
             )
