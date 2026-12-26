@@ -209,6 +209,33 @@ def run_corpus_synthesis(
         "Synthesize the final structured answer (complete all sentences and sections cleanly):"
     )
     final_answer = call_llm(reduce_system, reduce_user, reduce_model) or combined_notes[:2000]
+    latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+
+    if retrieve_fn is None and (experiment_config is None or getattr(experiment_config, "emit_trace", True)):
+        try:
+            from pilotcore.evaluation.evaluator import run_evaluation
+            from pilotcore.runtime.pipeline import _emit_trace
+
+            trace.retrieval_result = retrieval_result
+            trace.final_response = final_answer
+            scores = [getattr(c, "score", 0.0) for c in chunks]
+            evaluation = run_evaluation(
+                query=query,
+                response=final_answer,
+                chunks=chunks,
+                scores=scores,
+            )
+            _emit_trace(
+                trace=trace,
+                latency_ms=latency_ms,
+                evaluation=evaluation,
+                user_id=user_id,
+                source=source,
+                model_name=reduce_model,
+                experiment_config=experiment_config,
+            )
+        except Exception as exc:
+            print(f"[CorpusSynthesis] Trace emission skipped: {exc}")
 
     sources = []
     seen = set()
