@@ -961,6 +961,21 @@ python -m pilotcore.benchmarking.ingest_uap_mystery --source gov
 python -m pilotcore.benchmarking.ingest_uap_mystery --source nuforc --limit 2000
 ```
 
+## Companion Fine-Tuned Models (Hugging Face Ecosystem)
+
+PilotMaster is paired with three standalone fine-tuned companion models hosted on Hugging Face and wired directly into `pilotcore`:
+
+| Model | Base Architecture | Role in PilotMaster | Integration Path | Verified Eval Lift |
+| :--- | :--- | :--- | :--- | :--- |
+| [**`shak3008/PilotEmbed-BQ`**](https://huggingface.co/shak3008/PilotEmbed-BQ) | `BAAI/bge-small-en-v1.5` (`384-dim`) | Default embedding model trained with Matryoshka (`[384, 256, 128]`) + STE 1-bit Binary Quantization InfoNCE | `pilotcore/retrieval/embeddings.py` (`DEFAULT_MODEL_KEY="pilotembed-bq"`) | `1.0000` FP32 `Recall@10` / `0.9960` 1-bit BQ `Recall@10` |
+| [**`shak3008/PilotGate-NLI`**](https://huggingface.co/shak3008/PilotGate-NLI) | `answerdotai/ModernBERT-base` (`149M`) | Multi-task 3-class NLI grounding judge (`contradicted` / `unsupported` / `entailed`) + domain reranker | `pilotcore/retrieval/reranker.py` (`"pilotgate"`) & `pilotcore/evaluation/evaluator.py` | NLI Acc `0.3425 → 0.5975` · Pairwise Rerank Acc `0.4233 → 0.8867` |
+| [**`shak3008/PilotRouter-1.5B`**](https://huggingface.co/shak3008/PilotRouter-1.5B) | `Qwen/Qwen2.5-1.5B-Instruct` (QLoRA) | Single-pass structured JSON query planner (route, rewrite, metadata filters, sub-queries) | `pilotcore/enhancements/pilot_router.py` & `orchestrator.py` | Valid JSON `0.0000 → 1.0000` · Exact Filter+Schema `0.0000 → 1.0000` |
+
+### Testing the Companion Models
+- **In Experimental RAG Studio (`DocPilot`):** Select **`PilotEmbed-BQ (Custom)`** under `EMBEDDING` (now the default) and **`PilotGate-NLI (Custom)`** under `RERANKER`, then inspect ranking & grounding scores in **TracePilot**.
+- **Head-to-head in `GaugePilot`:** Run a benchmark comparing `all-mpnet-base-v2` vs `pilotembed-bq` and `minilm` vs `pilotgate`.
+- **Enable Local `PilotRouter-1.5B` & NLI Judge:** Set `PILOTROUTER_ENABLED=1` and `PILOTGATE_NLI_ENABLED=1` in your backend environment.
+
 ## Frontend
 
 ```bash
