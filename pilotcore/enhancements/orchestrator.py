@@ -26,6 +26,8 @@ ENHANCEMENT_NAME_MAP = {
     "rag_fusion": "rag_fusion",
     "step_back": "step_back",
     "keyword_expansion": "keyword_expansion",
+    "pilot_router": "pilot_router",
+    "PilotRouter-1.5B": "pilot_router",
 
     # Human-readable / Frontend title mappings
     "Query Condensation": "query_condensation",
@@ -57,6 +59,7 @@ ALL_CANONICAL_ENHANCEMENTS = [
     "multi_query",
     "hyde",
     "rag_fusion",
+    "pilot_router",
 ]
 
 
@@ -110,9 +113,54 @@ class EnhancementOrchestrator:
             state.technique_traces.append(trace)
 
         # ─────────────────────────────────────────────────────────────
+        # Optional Single-Pass Local Planner (PilotRouter-1.5B)
+        # ─────────────────────────────────────────────────────────────
+        import os
+
+        use_pilot_router = (
+            "pilot_router" in active
+            or (
+                os.getenv("PILOTROUTER_ENABLED", "0") == "1"
+                and any(
+                    k in active
+                    for k in ("query_rewrite", "metadata_filter_extraction", "query_routing", "sub_query_generation")
+                )
+            )
+        )
+        router_handled_phases = set()
+        if use_pilot_router:
+            try:
+                from pilotcore.enhancements.pilot_router import plan_query_with_pilotrouter
+
+                plan, r_lat = plan_query_with_pilotrouter(state.current_query, chat_history)
+                if plan.get("rewritten_query"):
+                    state.rewritten_query = plan["rewritten_query"]
+                    state.current_query = plan["rewritten_query"]
+                    router_handled_phases.add("query_rewrite")
+                if isinstance(plan.get("metadata_filters"), dict):
+                    state.metadata_filters = plan["metadata_filters"]
+                    router_handled_phases.add("metadata_filter_extraction")
+                if plan.get("route"):
+                    state.route = {"strategy": plan["route"], "source": "pilotrouter-1.5b"}
+                    router_handled_phases.add("query_routing")
+                if isinstance(plan.get("sub_queries"), list) and plan["sub_queries"]:
+                    state.sub_queries = plan["sub_queries"]
+                    router_handled_phases.add("sub_query_generation")
+                state.technique_traces.append(
+                    TechniqueTrace(
+                        technique="pilot_router",
+                        input_query=query,
+                        output_summary=f"Single-pass JSON plan ({r_lat} ms)",
+                        latency_ms=r_lat,
+                    )
+                )
+            except Exception as exc:
+                print(f"[PilotRouter] Fallback to Groq enhancement chain: {exc}")
+
+        # ─────────────────────────────────────────────────────────────
         # Phase 2: Query Rewrite
         # ─────────────────────────────────────────────────────────────
-        if "query_rewrite" in active:
+        if "query_rewrite" in active and "query_rewrite" not in router_handled_phases:
             rewritten, trace = rewrite_retrieval_query(state.current_query)
             state.rewritten_query = rewritten
             state.current_query = rewritten
@@ -121,17 +169,17 @@ class EnhancementOrchestrator:
         # ─────────────────────────────────────────────────────────────
         # Phase 3: Query Structuring & Routing
         # ─────────────────────────────────────────────────────────────
-        if "metadata_filter_extraction" in active:
+        if "metadata_filter_extraction" in active and "metadata_filter_extraction" not in router_handled_phases:
             filters, trace = extract_metadata_filters(state.current_query)
             state.metadata_filters = filters
             state.technique_traces.append(trace)
 
-        if "query_routing" in active:
+        if "query_routing" in active and "query_routing" not in router_handled_phases:
             route_info, trace = route_query(state.current_query)
             state.route = route_info
             state.technique_traces.append(trace)
 
-        if "sub_query_generation" in active:
+        if "sub_query_generation" in active and "sub_query_generation" not in router_handled_phases:
             sub_queries, trace = decompose_query(state.current_query)
             state.sub_queries = sub_queries
             state.technique_traces.append(trace)
