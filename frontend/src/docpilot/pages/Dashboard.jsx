@@ -458,6 +458,11 @@ const CHUNKER_OPTIONS = [
 // ─────────────────────────────────────────────
 const EMBEDDING_OPTIONS = [
   {
+    id: "pilotembed-bq",
+    label: "PilotEmbed-BQ (Custom)",
+    subtitle: "Fine-Tuned Matryoshka + 1-Bit BQ · 384 dim",
+  },
+  {
     id: "all-mpnet-base-v2",
     label: "all-mpnet-base-v2",
     subtitle: "Sentence Transformers · 768 dim",

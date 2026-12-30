@@ -22,6 +22,8 @@ EMBEDDING_MODELS = {
     "thenlper/gte-large": "thenlper/gte-large",
     "text-embedding-3-small": "sentence-transformers/all-MiniLM-L6-v2",
     "text-embedding-3-large": "sentence-transformers/all-mpnet-base-v2",
+    "pilotembed-bq": "shak3008/PilotEmbed-BQ",
+    "shak3008/pilotembed-bq": "shak3008/PilotEmbed-BQ",
 }
 
 DEFAULT_MODEL_KEY = "all-mpnet-base-v2"
