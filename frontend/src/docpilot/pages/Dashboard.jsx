@@ -265,6 +265,11 @@ const RERANKER_OPTIONS = [
     subtitle: "Raw first-stage retrieval rankings",
   },
   {
+    id: "pilotgate",
+    label: "PilotGate-NLI (Custom)",
+    subtitle: "Fine-Tuned ModernBERT · Reranker + Grounding Judge",
+  },
+  {
     id: "minilm",
     label: "MiniLM Cross-Encoder",
     subtitle: "Fast balanced baseline reranker",

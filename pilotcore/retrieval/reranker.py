@@ -27,14 +27,76 @@ os.environ.setdefault("USE_TF", "0")
 
 
 RERANKER_MODELS = {
+    "pilotgate": "shak3008/PilotGate-NLI",
     "minilm": "cross-encoder/ms-marco-MiniLM-L-6-v2",
     "tinybert": "cross-encoder/ms-marco-TinyBERT-L-2-v2",
     "bge-large": "BAAI/bge-reranker-large",
     "bge-m3": "BAAI/bge-reranker-v2-m3",
-    #  "jina-v3": "jinaai/jina-reranker-v3",
-    #  "nv-rerankqa": "nvidia/nv-rerankqa",
-    #  "zerank-2": "ZeroEntropy/zerank-2",
 }
+
+
+class _PilotGateReranker:
+    """Wrapper for 3-class NLI + Ranking ModernBERT checkpoint (shak3008/PilotGate-NLI)."""
+
+    def __init__(self, model_name: str = "shak3008/PilotGate-NLI"):
+        import torch
+        from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
+        self.model = AutoModelForSequenceClassification.from_pretrained(model_name).to(self.device)
+        self.model.eval()
+
+    def predict(self, pairs: list[tuple[str, str]]) -> list[float]:
+        import torch
+
+        if not pairs:
+            return []
+        queries = [p[0] for p in pairs]
+        docs = [p[1] for p in pairs]
+        with torch.no_grad():
+            enc = self.tokenizer(
+                queries,
+                docs,
+                padding=True,
+                truncation=True,
+                max_length=512,
+                return_tensors="pt",
+            ).to(self.device)
+            logits = self.model(**enc).logits
+            scores = (logits[:, 2] - logits[:, 0]).cpu().tolist()
+        return [float(s) for s in scores]
+
+    def predict_nli(self, pairs: list[tuple[str, str]]) -> list[dict]:
+        import torch
+
+        if not pairs:
+            return []
+        premises = [p[0] for p in pairs]
+        hypotheses = [p[1] for p in pairs]
+        with torch.no_grad():
+            enc = self.tokenizer(
+                premises,
+                hypotheses,
+                padding=True,
+                truncation=True,
+                max_length=512,
+                return_tensors="pt",
+            ).to(self.device)
+            probs = self.model(**enc).logits.softmax(dim=-1).cpu().tolist()
+        labels = ("contradicted", "unsupported", "entailed")
+        out = []
+        for p in probs:
+            best_idx = max(range(3), key=lambda i: p[i])
+            out.append(
+                {
+                    "label": labels[best_idx],
+                    "contradicted": float(p[0]),
+                    "unsupported": float(p[1]),
+                    "entailed": float(p[2]),
+                }
+            )
+        return out
 
 _loaded_rerankers = {}
 
@@ -111,10 +173,13 @@ def get_reranker(model_key: str):
     )
 
     if model_key not in _loaded_rerankers:
-        from sentence_transformers import CrossEncoder
+        if model_key == "pilotgate":
+            print(f"Loading PilotGate-NLI reranker: {model_name}")
+            _loaded_rerankers[model_key] = _PilotGateReranker(model_name)
+        else:
+            from sentence_transformers import CrossEncoder
 
-        print(f"Loading reranker: {model_name}")
-
-        _loaded_rerankers[model_key] = CrossEncoder(model_name)
+            print(f"Loading reranker: {model_name}")
+            _loaded_rerankers[model_key] = CrossEncoder(model_name)
 
     return _loaded_rerankers[model_key]

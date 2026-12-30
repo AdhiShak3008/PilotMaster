@@ -568,6 +568,38 @@ def evaluate_semantic_grounding(
     return round(float(similarity), 4)
 
 
+def evaluate_nli_grounding(
+    response: str,
+    chunks: list,
+) -> dict:
+    """Run PilotGate-NLI grounding verification when enabled or already loaded."""
+    import os
+
+    from pilotcore.retrieval.reranker import _loaded_rerankers, get_reranker
+
+    if not response or not chunks:
+        return {}
+    if os.getenv("PILOTGATE_NLI_ENABLED", "0") != "1" and "pilotgate" not in _loaded_rerankers:
+        return {}
+    try:
+        judge = get_reranker("pilotgate")
+        premise = "\n\n".join(_chunk_texts(chunks)[:3])[:1800]
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", response) if len(s.strip()) > 20][:5]
+        if not sentences:
+            sentences = [response[:400]]
+        results = judge.predict_nli([(premise, s) for s in sentences])
+        avg_entailed = sum(r["entailed"] for r in results) / len(results)
+        max_contradicted = max(r["contradicted"] for r in results)
+        overall = "contradicted" if max_contradicted >= 0.5 else ("entailed" if avg_entailed >= 0.5 else "unsupported")
+        return {
+            "nli_label": overall,
+            "nli_entailed_score": round(avg_entailed, 4),
+            "nli_contradicted_score": round(max_contradicted, 4),
+        }
+    except Exception:
+        return {}
+
+
 def run_evaluation(
     query: str,
     response: str,
@@ -602,6 +634,11 @@ def run_evaluation(
         chunks,
     )
 
+    nli_grounding = evaluate_nli_grounding(
+        response,
+        chunks,
+    )
+
     print(
         "semantic_query_coverage=",
         semantic_query_coverage,
@@ -618,4 +655,5 @@ def run_evaluation(
         **answerability,
         "semantic_query_coverage": semantic_query_coverage,
         "semantic_grounding": semantic_grounding,
+        **nli_grounding,
     }
