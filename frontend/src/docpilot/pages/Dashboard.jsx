@@ -561,7 +561,7 @@ function Dashboard({
   const [showEnhancements, setShowEnhancements] = useState(false);
   const [selectedChunker, setSelectedChunker] = useState("parent_child");
   const [showChunkers, setShowChunkers] = useState(false);
-  const [selectedEmbeddingModel, setSelectedEmbeddingModel] = useState("all-mpnet-base-v2");
+  const [selectedEmbeddingModel, setSelectedEmbeddingModel] = useState("pilotembed-bq");
   const [showEmbeddings, setShowEmbeddings] = useState(false);
 
   const togglePopup = (popupName) => {
@@ -1093,7 +1093,7 @@ let _cachedModels = null;
   const activeChunkerLabel =
     CHUNKER_OPTIONS.find((c) => c.id === selectedChunker)?.label || "Parent-Child";
   const activeEmbeddingLabel =
-    EMBEDDING_OPTIONS.find((e) => e.id === selectedEmbeddingModel)?.label || "all-mpnet-base-v2";
+    EMBEDDING_OPTIONS.find((e) => e.id === selectedEmbeddingModel)?.label || "PilotEmbed-BQ (Custom)";
   const activeDocumentsLabel =
     selectedDocumentIds.length === 0
       ? "No Docs Selected"

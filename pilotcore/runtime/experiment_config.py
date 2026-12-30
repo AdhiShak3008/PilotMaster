@@ -61,7 +61,7 @@ class ExperimentConfig(BaseModel):
 
     # Chunking & Embeddings
     chunker: str = "parent_child"
-    embedding_model: str = "all-mpnet-base-v2"
+    embedding_model: str = "pilotembed-bq"
 
     experiment_name: str = "default"
     emit_trace: bool = True

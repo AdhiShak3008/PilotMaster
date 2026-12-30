@@ -26,7 +26,7 @@ EMBEDDING_MODELS = {
     "shak3008/pilotembed-bq": "shak3008/PilotEmbed-BQ",
 }
 
-DEFAULT_MODEL_KEY = "all-mpnet-base-v2"
+DEFAULT_MODEL_KEY = "pilotembed-bq"
 DEFAULT_BATCH_SIZE = int(os.getenv("EMBEDDING_BATCH_SIZE", "64"))
 _loaded_models = {}
 _loaded_tokenizers = {}
